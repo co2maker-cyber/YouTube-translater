@@ -163,9 +163,9 @@ def job_status(job_id: str):
     return {k: v for k, v in job.items() if k != "created"}
 
 
-app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+app.mount("/assets", StaticFiles(directory=ROOT / "assets"), name="assets")
 
 
 @app.get("/")
 def index():
-    return FileResponse(ROOT / "static" / "index.html")
+    return FileResponse(ROOT / "index.html")

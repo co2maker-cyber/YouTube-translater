@@ -59,3 +59,30 @@ button:disabled { opacity: .5; cursor: progress; }
 .transcript .t { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; padding-top: 2px; }
 .transcript .tr-line { font-size: 15px; }
 .transcript .orig-line { font-size: 13px; color: var(--muted); margin-top: 2px; }
+
+/* ---------- panels / settings */
+.panels { max-width: 1280px; margin: 0 auto; padding: 0 20px; display: flex; flex-direction: column; gap: 6px; }
+.panels .advanced { margin: 0; padding: 0; }
+.field { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; font-size: 14px; color: var(--muted); }
+.field input { color: var(--text); max-width: 520px; }
+.field small { font-size: 12px; }
+#save-settings { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* ---------- fullscreen */
+.fs-corner { position: absolute; top: 10px; right: 10px; z-index: 3; width: 40px; height: 40px; padding: 0;
+  font-size: 20px; line-height: 1; background: rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.25);
+  border-radius: 8px; color: #fff; opacity: 0; transition: opacity .2s; }
+.stage:hover .fs-corner, .fs-corner:focus-visible { opacity: 1; }
+@media (hover: none) { .fs-corner { opacity: .8; } }
+.fs-bar { position: absolute; top: 0; left: 0; right: 0; z-index: 4; display: none; gap: 8px; align-items: center;
+  justify-content: flex-end; padding: max(10px, env(safe-area-inset-top)) 12px 24px;
+  background: linear-gradient(rgba(0,0,0,.7), transparent); opacity: 0; transition: opacity .25s; }
+.fs-bar select, .fs-bar button { padding: 6px 10px; background: rgba(20,20,20,.85); border-color: rgba(255,255,255,.25); color: #fff; }
+.is-fs .fs-bar { display: flex; }
+.is-fs .fs-bar:hover, .is-fs .fs-bar:focus-within, .is-fs.show-bar .fs-bar { opacity: 1; }
+.is-fs .fs-corner { display: none; }
+.stage.is-fs { border-radius: 0; aspect-ratio: auto; width: 100vw; height: 100vh; height: 100dvh; }
+/* Fallback for browsers without element fullscreen (iPhone Safari). */
+.stage.pseudo-fs { position: fixed; inset: 0; z-index: 1000; }
+body.no-scroll { overflow: hidden; }
+.is-fs .overlay { bottom: max(9%, calc(env(safe-area-inset-bottom) + 48px)); }

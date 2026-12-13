@@ -1,0 +1,7 @@
+name = "yt-caption-relay"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# 이 Worker를 쓸 수 있는 사이트(쉼표로 여러 개). 로컬에서 시험하려면 "http://localhost:8000"을 더하세요. "*"는 모든 사이트 허용.
+ALLOWED_ORIGINS = "https://co2maker-cyber.github.io"

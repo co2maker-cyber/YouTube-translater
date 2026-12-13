@@ -5,16 +5,33 @@ YouTube 링크를 붙여넣으면 영상의 자막을 가져와 원하는 언어
 ## 기능
 
 - **링크만 붙여넣기**: `watch`, `youtu.be`, `shorts`, `embed`, `live` 링크와 영상 ID 모두 지원
-- **번역 엔진 두 가지**
-  - **Claude**: 문맥을 이어 가며 자연스럽게 번역합니다 (`ANTHROPIC_API_KEY` 필요)
-  - **YouTube 자동번역**: API 키 없이 바로 쓸 수 있습니다
-- **영상 위 자막 오버레이**: 번역만 / 번역+원문 / 원문만 표시, 글자 크기와 싱크 조절, 자막이 보이는 전체화면
+- **번역 엔진**: Claude(문맥을 이어 가며 자연스럽게 번역), YouTube 자동번역(무료), Google 번역(무료, 웹 사이트 모드)
+- **영상 위 자막 오버레이**: 번역만 / 번역+원문 / 원문만 표시, 글자 크기와 싱크 조절
+- **전체화면**: 자막이 보이는 전체화면. 영상 오른쪽 위 버튼, `전체화면` 버튼, `F` 키로 들어가고, 화면 위쪽 도구바에서 자막 표시·크기를 바꾸거나 나갈 수 있습니다. 아이폰처럼 일반 전체화면이 안 되는 브라우저에서는 화면을 꽉 채우는 방식으로 바뀝니다. `C` 키로 자막 표시 방식을 돌아가며 바꿉니다.
 - **자막 목록**: 현재 줄 강조, 자동 스크롤, 클릭하면 그 지점으로 이동, 검색
-- **SRT / VTT 내보내기**
-- **자막 파일 업로드**: 자막이 없는 영상은 SRT/VTT 파일을 올려 번역할 수 있습니다
-- 번역 결과는 `.cache/`에 저장되어 같은 영상을 다시 열면 바로 나옵니다
+- **SRT / VTT 내보내기**, **자막 파일 업로드 번역**
+- 번역 결과를 저장해 두어 같은 영상을 다시 열면 바로 나옵니다
 
-## 실행
+## 실행 방법은 두 가지
+
+### 1) 웹 사이트로 쓰기 (GitHub Pages + Cloudflare Worker)
+
+서버 없이 브라우저에서 동작합니다. 브라우저는 보안 규칙(CORS) 때문에 YouTube 자막을 직접 읽을 수 없어서, 자막만 작은 Cloudflare Worker(무료)가 대신 가져옵니다. 번역은 브라우저에서 합니다.
+
+1. **사이트**: 이 저장소의 GitHub Pages가 `main` 브랜치 루트를 배포하면 `https://<계정>.github.io/YouTube-translater/` 에서 열립니다.
+2. **자막 중계 Worker 배포** (한 번만):
+   ```bash
+   cd worker
+   npx wrangler login     # Cloudflare 계정으로 로그인 (무료)
+   npx wrangler deploy    # https://yt-caption-relay.<계정>.workers.dev 주소가 나옵니다
+   ```
+   `worker/wrangler.toml`의 `ALLOWED_ORIGINS`는 `"https://co2maker-cyber.github.io"`로 정해 두어 다른 사이트에서는 쓸 수 없습니다. 저장소를 다른 계정으로 옮기면 이 값을 바꾸고 다시 배포하세요.
+3. **Worker 주소 연결**: `assets/config.js`의 `workerUrl`에 주소를 넣어 커밋하면 모든 방문자가 바로 쓸 수 있습니다. 또는 사이트의 **설정**에서 입력해도 됩니다(그 브라우저에만 저장).
+4. **Claude 번역(선택)**: 사이트의 **설정**에 본인 Anthropic API 키를 넣으면 Claude로 번역합니다. 키는 그 브라우저에만 저장되고 api.anthropic.com으로만 전송됩니다. Claude SDK는 외부 CDN이 아니라 저장소의 `assets/vendor/anthropic-sdk.js`(1.20.0 고정)에서 불러옵니다. 키가 없으면 YouTube 자동번역이나 Google 번역을 씁니다.
+
+Worker 없이도 **자막 파일 업로드**로는 번역할 수 있습니다.
+
+### 2) Python 서버로 쓰기
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
@@ -26,10 +43,10 @@ export ANTHROPIC_API_KEY=sk-ant-...
 uvicorn app.main:app --reload
 ```
 
-브라우저에서 http://localhost:8000 을 엽니다.
-`http://localhost:8000/?v=<영상ID>&lang=ko` 처럼 주소로 바로 열 수도 있습니다.
+브라우저에서 http://localhost:8000 을 엽니다. 같은 화면이 서버 모드로 동작하고, API 키는 서버에만 있습니다.
+`http://localhost:8000/?v=<영상ID>&lang=ko` 처럼 주소로 바로 열 수도 있습니다(웹 사이트 모드도 동일).
 
-## 설정 (환경변수)
+## Python 서버 설정 (환경변수)
 
 | 변수 | 기본값 | 설명 |
 |---|---|---|
@@ -44,24 +61,33 @@ uvicorn app.main:app --reload
 ## 구조
 
 ```
+index.html       화면 (GitHub Pages와 Python 서버가 함께 씀)
+assets/
+  app.js         플레이어, 자막 오버레이, 전체화면, 자막 목록. Python 서버가 있으면 서버 모드, 없으면 웹 사이트 모드
+  engine.js      웹 사이트 모드: Worker로 자막 가져오기, 브라우저에서 Google/Claude 번역, SRT/VTT 파싱
+  config.js      사이트 기본 설정 (Worker 주소)
+  style.css
+worker/          Cloudflare Worker: YouTube 자막 중계 (CORS 허용)
 app/
   main.py        FastAPI 서버, 번역 작업(job) 관리, 캐시
   youtube.py     링크 파싱, 자막 가져오기 (youtube-transcript-api)
   translator.py  Claude 번역: 60줄씩 묶어서, 앞 5줄을 문맥으로 함께 보내고 JSON 스키마로 결과를 받음
   subtitles.py   SRT/VTT 파일 파싱
-static/          프런트엔드 (YouTube IFrame API + 자막 오버레이)
-tests/           pytest
+tests/           pytest, tests/js (node --test)
 ```
 
 ## 알아둘 점
 
 - 자막(수동 또는 자동 생성)이 있는 영상만 링크로 번역할 수 있습니다. 자막이 없으면 파일 업로드를 쓰세요.
-- 클라우드 서버(AWS, GCP 등)에서 돌리면 YouTube가 자막 요청을 막는 경우가 많습니다. 로컬 PC에서 실행하거나 `YT_PROXY`를 설정하세요.
-- Claude 번역은 Anthropic API 사용량만큼 비용이 듭니다.
+- YouTube는 클라우드 서버의 요청을 막기도 합니다. Python 서버는 로컬 PC에서 실행하거나 `YT_PROXY`를 설정하세요. Cloudflare Worker도 막힐 수 있으며, 그때는 잠시 후 다시 시도하거나 자막 파일을 업로드하세요.
+- Google 번역(무료)은 공식 API가 아닌 공개 주소를 쓰므로 갑자기 막힐 수 있습니다.
+- Claude 번역은 Anthropic API 사용량만큼 비용이 듭니다. 웹 사이트 모드에서는 입력한 사람의 키로 요금이 나갑니다.
+- YouTube 플레이어 자체의 전체화면 버튼은 자막이 가려지므로 숨겼습니다. 사이트의 전체화면 버튼을 쓰세요.
 
 ## 테스트
 
 ```bash
 pip install -r requirements-dev.txt
 pytest
+npm test        # 브라우저/Worker 코드 (Node 20+)
 ```
