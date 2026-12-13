@@ -3,7 +3,7 @@ import * as engine from "./engine.js";
 const $ = (id) => document.getElementById(id);
 const CFG = window.APP_CONFIG || {};
 const state = {
-  player: null, ready: false, segments: [], current: -1, offset: 0, videoId: null, result: null,
+  job: 0, player: null, ready: false, segments: [], current: -1, offset: 0, videoId: null, result: null,
 };
 
 init();
@@ -48,6 +48,61 @@ async function renderLibrary() {
   $("library").hidden = !items.length;
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The video isn't on the site yet. If the "Translate video" workflow is
+// working on it, show a countdown from the usual run time and poll data/
+// until the result appears; otherwise explain how long a run usually takes.
+async function waitForTranslation(videoId, target, job) {
+  setBusy(true, "번역 상태를 확인하는 중…");
+  let runs = await engine.translateRuns(CFG.repo);
+  const estimate = engine.estimateSeconds(runs);
+  let run = engine.activeRun(runs, videoId, target);
+
+  if (!run) {
+    const others = (await engine.loadLibrary()).filter((e) => e.video_id === videoId).map((e) => koName(e.target_lang) || e.target_lang);
+    let msg = "이 영상은 아직 이 언어로 번역되지 않았습니다.";
+    if (others.length) msg += ` 번역된 언어: ${others.join(", ")}.`;
+    msg += ` 저장소 주인이 GitHub Actions의 'Translate video'에 링크를 넣어 실행하면 보통 약 ${engine.formatDuration(estimate)} 뒤 볼 수 있습니다.`;
+    msg += " 실행한 뒤 이 화면에서 다시 '보기'를 누르면 남은 시간을 보여 드립니다. 자막 파일이 있으면 아래 '자막 파일 직접 업로드'를 쓰세요.";
+    throw Object.assign(new Error(msg), { link: actionsUrl() });
+  }
+
+  const started = Date.parse(run.created_at || run.run_started_at) || Date.now();
+  const deadline = started + Math.max(estimate * 3, 600) * 1000;
+  let nextData = 0, nextRuns = Date.now() + 20000, finishedAt = null;
+  while (job === state.job) {
+    const now = Date.now();
+    const elapsed = (now - started) / 1000;
+    const left = estimate - elapsed;
+    const msg = run.status === "queued" ? "번역 대기 중" : finishedAt ? "번역 완료, 사이트에 올리는 중" : "번역 중";
+    setBusy(true, left > 0 ? `${msg}… 예상 남은 시간 약 ${engine.formatDuration(left)}` : `${msg}… 거의 다 됐습니다`,
+      Math.min(0.97, elapsed / estimate));
+
+    if (now >= nextData) {
+      nextData = now + 8000;
+      const stored = await engine.loadStored(videoId, target);
+      if (stored) { loadVideo(videoId); return stored; }
+    }
+    if (now >= nextRuns && !finishedAt) {
+      nextRuns = now + 20000;
+      runs = await engine.translateRuns(CFG.repo);
+      const latest = runs.find((r) => r.id === run.id) || run;
+      if (latest.status === "completed") {
+        if (latest.conclusion !== "success") {
+          throw Object.assign(new Error("번역 실행이 실패했습니다. YouTube가 GitHub 서버의 요청을 막았거나 자막이 없는 영상일 수 있습니다. 자막 파일이 있으면 아래 '자막 파일 직접 업로드'를 쓰세요."),
+            { link: latest.html_url, linkText: " 실행 기록 보기 →" });
+        }
+        finishedAt = now;
+      }
+      run = latest;
+    }
+    if (now > deadline) throw new Error("예상보다 오래 걸리고 있습니다. 잠시 뒤 다시 '보기'를 눌러 주세요.");
+    await sleep(1000);
+  }
+  throw new Error("취소됨");
+}
+
 function actionsUrl() {
   return CFG.repo ? `https://github.com/${CFG.repo}/actions/workflows/translate.yml` : "";
 }
@@ -76,29 +131,27 @@ async function start(useFile = false) {
   const target = $("target").value;
   localStorage.setItem("target", target);
 
-  setBusy(true, "요청 중…", 0.02);
+  setBusy(true, useFile ? "자막 파일을 읽는 중…" : "번역 영상을 찾는 중…");
+  const job = ++state.job; // a newer press cancels an older wait
   try {
-    const result = await runBrowser(url, target, useFile);
+    const result = await runBrowser(url, target, useFile, job);
+    if (job !== state.job) return;
     showResult(result);
     history.replaceState(null, "", `?v=${result.video_id}&lang=${result.target_lang}`);
   } catch (err) {
-    showError(err.message || String(err), err.link);
+    if (job !== state.job) return;
+    showError(err.message || String(err), err.link, err.linkText);
   } finally {
-    setBusy(false);
+    if (job === state.job) setBusy(false);
   }
 }
 
-async function runBrowser(url, target, useFile) {
+async function runBrowser(url, target, useFile, job) {
   const videoId = engine.extractVideoId(url);
   if (!useFile) {
-    setBusy(true, "번역을 불러오는 중…", 0.3);
     const stored = await engine.loadStored(videoId, target);
     if (stored) { loadVideo(videoId); return stored; }
-    const others = (await engine.loadLibrary()).filter((e) => e.video_id === videoId).map((e) => koName(e.target_lang) || e.target_lang);
-    let msg = "이 영상은 아직 이 언어로 번역되지 않았습니다.";
-    if (others.length) msg += ` 번역된 언어: ${others.join(", ")}.`;
-    msg += " 저장소 주인은 GitHub Actions의 'Translate video'에 링크를 넣어 실행하면 1~2분 뒤 볼 수 있습니다. 자막 파일이 있으면 아래 '자막 파일 직접 업로드'를 쓰세요.";
-    throw Object.assign(new Error(msg), { link: actionsUrl() });
+    return waitForTranslation(videoId, target, job);
   }
 
   loadVideo(videoId);
@@ -341,18 +394,19 @@ function fmtStamp(sec, fmt) {
   return `${p(h)}:${p(m)}:${p(s)}${fmt === "srt" ? "," : "."}${p(r, 3)}`;
 }
 
-function setBusy(busy, msg = "", progress = 0) {
-  $("go").disabled = busy;
+// progress: 0..1 for a known amount, or null for a moving "working" animation.
+function setBusy(busy, msg = "", progress = null) {
   $("upload").disabled = busy;
   $("status").hidden = !busy;
   $("status-text").textContent = msg;
-  $("bar-fill").style.width = `${Math.round(progress * 100)}%`;
+  $("status").classList.toggle("indeterminate", busy && progress == null);
+  $("bar-fill").style.width = progress == null ? "" : `${Math.round(progress * 100)}%`;
 }
-function showError(msg, link) {
+function showError(msg, link, linkText = " 번역 실행하러 가기 →") {
   $("error").textContent = msg;
   if (link) {
     const a = document.createElement("a");
-    a.href = link; a.target = "_blank"; a.rel = "noopener"; a.textContent = " 번역 실행하러 가기 →";
+    a.href = link; a.target = "_blank"; a.rel = "noopener"; a.textContent = linkText;
     $("error").append(a);
   }
   $("error").hidden = false;
