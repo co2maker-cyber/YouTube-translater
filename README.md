@@ -19,7 +19,12 @@ YouTube 링크를 붙여넣으면 영상의 자막을 가져와 원하는 언어
 서버 없이 브라우저에서 동작합니다. 브라우저는 보안 규칙(CORS) 때문에 YouTube 자막을 직접 읽을 수 없어서, 자막만 작은 Cloudflare Worker(무료)가 대신 가져옵니다. 번역은 브라우저에서 합니다.
 
 1. **사이트**: 이 저장소의 GitHub Pages가 `main` 브랜치 루트를 배포하면 `https://<계정>.github.io/YouTube-translater/` 에서 열립니다.
-2. **자막 중계 Worker 배포** (한 번만):
+2. **자막 중계 Worker 배포 — GitHub에서 (추천)**: PC에서 명령을 칠 필요가 없습니다.
+   1. Cloudflare 대시보드 → My Profile → API Tokens → Create Token → **Edit Cloudflare Workers** 템플릿으로 토큰을 만듭니다. 계정 ID는 대시보드의 Workers & Pages 화면 오른쪽에 있습니다. 처음 쓰는 계정이면 Workers & Pages 화면을 한 번 열어 `workers.dev` 하위 도메인을 정해 두세요.
+   2. GitHub 저장소 → Settings → Secrets and variables → Actions → **New repository secret**으로 `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, (방문자에게 Claude 번역을 제공하려면) `ANTHROPIC_API_KEY`를 넣습니다.
+   3. Actions 탭 → **Deploy Worker** → **Run workflow**. 테스트 후 Worker를 배포하고, 나온 주소를 `assets/config.js`에 넣어 커밋하고, 사이트를 다시 빌드합니다. 이후에는 `worker/` 등을 고쳐 main에 머지하면 자동으로 다시 배포됩니다.
+
+   **PC에서 직접 배포**하려면 (한 번만):
    ```bash
    cd worker
    npx wrangler login     # Cloudflare 계정으로 로그인 (무료)
