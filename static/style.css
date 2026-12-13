@@ -1,0 +1,61 @@
+[hidden] { display: none !important; }
+:root {
+  --bg: #0f1115; --panel: #181b22; --line: #2a2f3a; --text: #e8eaed; --muted: #9aa0a6;
+  --accent: #ff3d3d; --accent-2: #ffd54a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font-family: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; }
+.top { max-width: 1280px; margin: 0 auto; padding: 24px 20px 8px; }
+.top h1 { margin: 0; font-size: 24px; }
+.sub { margin: 4px 0 0; color: var(--muted); }
+.controls, .advanced, .status, .error, .main { max-width: 1280px; margin: 12px auto; padding: 0 20px; }
+.controls { display: flex; gap: 8px; flex-wrap: wrap; }
+input, select, button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px 12px; }
+#url { flex: 1 1 360px; }
+button { cursor: pointer; }
+button:hover { border-color: var(--muted); }
+#go, #upload { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button:disabled { opacity: .5; cursor: progress; }
+.advanced summary { color: var(--muted); cursor: pointer; }
+.advanced .row { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.hint { color: var(--muted); font-size: 13px; }
+.status { display: flex; align-items: center; gap: 12px; color: var(--muted); }
+.bar { flex: 0 0 240px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+#bar-fill { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+.error { color: #ff8a80; background: #2a1414; border: 1px solid #5c2020; border-radius: 8px; padding: 10px 14px; }
+.main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; }
+@media (max-width: 960px) { .main { grid-template-columns: 1fr; } }
+
+.stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; overflow: hidden; }
+.stage #player, .stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; }
+.stage:fullscreen { border-radius: 0; aspect-ratio: auto; }
+.overlay { position: absolute; left: 0; right: 0; bottom: 9%; display: flex; flex-direction: column;
+  align-items: center; gap: 4px; pointer-events: none; padding: 0 6%; --cap-size: 24px; }
+.cap { max-width: 100%; text-align: center; line-height: 1.35; border-radius: 6px; padding: 2px 10px;
+  background: rgba(0,0,0,.72); white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
+.cap:empty { display: none; }
+.cap.tr { font-size: var(--cap-size); font-weight: 600; color: #fff; }
+.cap.orig { font-size: calc(var(--cap-size) * .72); color: var(--accent-2); }
+.overlay.mode-tr .orig, .overlay.mode-orig .tr, .overlay.mode-off .cap { display: none; }
+
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; color: var(--muted); font-size: 14px; }
+.toolbar label { display: flex; align-items: center; gap: 6px; }
+.toolbar select, .toolbar input, .toolbar button { padding: 6px 10px; }
+.spacer { flex: 1; }
+.meta { color: var(--muted); font-size: 13px; }
+
+.transcript-col { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  display: flex; flex-direction: column; max-height: calc((100vw - 400px) * 9 / 16 + 60px); min-height: 360px; }
+@media (max-width: 960px) { .transcript-col { max-height: 60vh; } }
+.transcript-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.transcript-head input { padding: 6px 10px; width: 50%; }
+.transcript { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; flex: 1; }
+.transcript li { display: grid; grid-template-columns: 52px 1fr; gap: 8px; padding: 8px 12px; cursor: pointer; border-left: 3px solid transparent; }
+.transcript li:hover { background: #1f232c; }
+.transcript li.active { background: #262a35; border-left-color: var(--accent); }
+.transcript li.hidden { display: none; }
+.transcript .t { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; padding-top: 2px; }
+.transcript .tr-line { font-size: 15px; }
+.transcript .orig-line { font-size: 13px; color: var(--muted); margin-top: 2px; }
