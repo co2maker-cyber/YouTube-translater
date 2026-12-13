@@ -1,11 +1,14 @@
 import * as engine from "./engine.js";
 import * as listen from "./listen.js";
+import * as burn from "./burn.js";
 
 const $ = (id) => document.getElementById(id);
 const CFG = window.APP_CONFIG || {};
 const state = {
   job: 0, player: null, ready: false, segments: [], current: -1, offset: 0, videoId: null, result: null,
   live: null, liveLast: null, // live listening (tab audio) and the line it heard last
+  yt: null, ytReady: false,   // the YouTube player (state.player points at it unless a local file plays)
+  localFile: null,            // video file playing instead of YouTube
 };
 
 init();
@@ -126,6 +129,7 @@ function mergeHeard(result, heard) {
 
 async function startLive() {
   hideError();
+  if (state.localFile) return showError("영상 파일은 이미 통째로 소리를 알아듣고 자막을 만들었습니다.");
   if (!state.videoId || !state.player || !state.ready) return showError("먼저 위에 YouTube 링크를 넣고 '번역해서 보기'를 눌러 영상을 띄워 주세요.");
   if (!listen.liveSupported()) return showError("실시간 소리 번역은 PC의 크롬이나 엣지에서만 됩니다. 휴대폰에서는 '파일로 번역'에서 오디오·영상 파일을 올려 주세요.");
   const relay = relayBase();
@@ -195,6 +199,49 @@ async function startMediaFile() {
   }
 }
 
+// ------------------------------------------------------------- video with subtitles burned in
+let burning = null;
+async function startBurn() {
+  hideError();
+  if (burning) return;
+  if (!state.segments.length) return showError("먼저 영상을 번역해서 자막을 띄워 주세요. 그 자막을 영상 파일에 입힙니다.");
+  const f = $("burn-file").files[0] || state.localFile;
+  if (!f) return showError("자막을 입힐 원본 영상 파일을 고르세요.");
+  if (!burn.supported()) return showError("이 브라우저는 영상 만들기를 지원하지 않습니다. PC의 크롬이나 엣지를 써 주세요.");
+  const status = (t) => { $("burn-status").textContent = t; };
+  $("burn-link").hidden = true;
+  $("burn").disabled = true;
+  $("burn-cancel").hidden = false;
+  const started = performance.now();
+  burning = burn.burnSubtitles(f, {
+    segments: state.segments, mode: $("mode").value, size: +$("size").value, offset: state.offset,
+    onProgress: (p) => {
+      const el = (performance.now() - started) / 1000;
+      const left = p > 0.02 ? el / p - el : null;
+      status(`만드는 중… ${Math.round(p * 100)}%${left != null ? ` · 남은 시간 약 ${engine.formatDuration(left)}` : ""} · 이 탭을 띄워 둔 채 기다려 주세요.`);
+    },
+    onHidden: (hidden) => { if (hidden) document.title = "⏸ 영상 만들기 일시정지"; else document.title = "YouTube 번역 자막"; },
+  });
+  try {
+    const { blob, ext } = await burning.promise;
+    const a = $("burn-link");
+    if (a.href) URL.revokeObjectURL(a.href);
+    a.href = URL.createObjectURL(blob);
+    const base = f.name.replace(/\.[^.]+$/, "");
+    a.download = `${base}.${state.result?.target_lang || "sub"}.자막.${ext}`;
+    a.hidden = false;
+    status(`다 만들었습니다 (${(blob.size / 1048576).toFixed(1)}MB, ${ext.toUpperCase()}). '영상 저장'을 누르세요.`);
+  } catch (e) {
+    status(e.cancelled ? "취소했습니다." : `만들지 못했습니다: ${e.message}`);
+  } finally {
+    burning = null;
+    $("burn").disabled = false;
+    $("burn-cancel").hidden = true;
+    document.title = "YouTube 번역 자막";
+  }
+}
+$("burn-cancel").addEventListener("click", () => burning?.cancel());
+
 // Where the Cloudflare caption relay lives: the same site when it is served by the
 // Worker (*.workers.dev), otherwise (GitHub Pages) the address in config.js.
 function relayBase() {
@@ -222,6 +269,8 @@ function koName(code) {
 $("form").addEventListener("submit", (e) => { e.preventDefault(); start(); });
 $("upload").addEventListener("click", () => start(true));
 $("upload-media").addEventListener("click", startMediaFile);
+$("burn").addEventListener("click", startBurn);
+$("video-go").addEventListener("click", startVideoFile);
 $("listen").addEventListener("click", () => (state.live ? state.live.stop() : startLive()));
 $("mode").addEventListener("change", () => setMode($("mode").value));
 $("fs-mode").addEventListener("change", () => setMode($("fs-mode").value));
@@ -340,8 +389,9 @@ function showResult(result) {
 // ------------------------------------------------------------- player
 function loadVideo(videoId) {
   $("main").hidden = false;
+  useYouTube();
   state.videoId = videoId;
-  if (state.player && state.ready) { state.player.loadVideoById(videoId); return; }
+  if (state.yt && state.ytReady) { state.yt.loadVideoById(videoId); return; }
   if (window.YT && window.YT.Player) { createPlayer(); return; }
   window.onYouTubeIframeAPIReady = createPlayer;
   if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
@@ -352,13 +402,88 @@ function loadVideo(videoId) {
 }
 
 function createPlayer() {
-  if (state.player) return;
-  state.player = new YT.Player("player", {
+  if (state.yt) return;
+  state.yt = new YT.Player("player", {
     videoId: state.videoId,
     // fs: 0 hides YouTube's own fullscreen button, whose fullscreen would hide our subtitles.
     playerVars: { rel: 0, playsinline: 1, cc_load_policy: 0, iv_load_policy: 3, fs: 0 },
-    events: { onReady: () => { state.ready = true; } },
+    events: { onReady: () => { state.ytReady = true; if (!state.localFile) state.ready = true; } },
   });
+  if (!state.localFile) state.player = state.yt;
+}
+
+// Back from a local file to the YouTube player.
+function useYouTube() {
+  if (!state.localFile) return;
+  const v = $("local-video");
+  v.pause();
+  URL.revokeObjectURL(v.src);
+  v.removeAttribute("src");
+  v.hidden = true;
+  $("stage").classList.remove("local");
+  $("listen").hidden = false;
+  state.localFile = null;
+  $("burn-status").textContent = "이 영상의 원본 파일(mp4 등)을 고르면, 지금 보이는 자막(표시 방식·글자 크기·싱크 그대로)을 입힌 영상을 만들어 저장합니다. 파일은 서버로 보내지 않습니다.";
+  state.player = state.yt;
+  state.ready = state.ytReady;
+}
+
+// Plays a video file the user picked in place of YouTube, through an object
+// with the few YouTube player methods the rest of the page uses.
+function loadLocalVideo(file) {
+  $("main").hidden = false;
+  state.yt?.pauseVideo?.();
+  const v = $("local-video");
+  if (v.src) URL.revokeObjectURL(v.src);
+  v.src = URL.createObjectURL(file);
+  v.hidden = false;
+  $("stage").classList.add("local");
+  $("listen").hidden = true; // the whole file is recognized up front
+  state.localFile = file;
+  state.videoId = null;
+  $("burn-status").textContent = `지금 재생 중인 파일(${file.name})에 자막을 입힙니다. 다른 파일을 고를 필요 없이 '자막 입혀서 만들기'를 누르세요.`;
+  state.ready = true;
+  state.player = {
+    getCurrentTime: () => v.currentTime,
+    getPlayerState: () => (v.paused || v.ended ? 2 : 1),
+    seekTo: (t) => { v.currentTime = t; },
+    playVideo: () => v.play().catch(() => {}),
+    pauseVideo: () => v.pause(),
+    loadVideoById: () => {},
+  };
+}
+
+const fileKey = (f, target) => `ytt:file:${f.name}:${f.size}:${f.lastModified}.${target}`;
+const fileBase = (f) => f.name.replace(/\.[^.]+$/, "");
+
+async function startVideoFile() {
+  hideError();
+  const f = $("video-file").files[0];
+  if (!f) return showError("자막을 만들 영상 파일을 고르세요.");
+  const relay = relayBase();
+  if (!relay) return showError("음성 인식 서버(Cloudflare) 주소가 설정되어 있지 않습니다.");
+  state.live?.stop();
+  const job = ++state.job;
+  const target = $("target").value;
+  localStorage.setItem("target", target);
+  loadLocalVideo(f);
+  history.replaceState(null, "", location.pathname);
+  const key = fileKey(f, target);
+  const cached = readCache(key);
+  if (cached?.segments?.length) { showResult(cached); return; }
+  setBusy(true, "파일의 소리를 읽는 중…");
+  try {
+    const result = await listen.transcribeFile(relay, f, { v: "", target },
+      (d, t) => { if (job === state.job) setBusy(true, `소리를 알아듣고 번역하는 중… (${d}/${t}) · 다 되기 전에도 영상을 재생해 볼 수 있습니다`, d / t); });
+    if (job !== state.job) return;
+    result.file_name = f.name;
+    writeCache(key, result);
+    showResult(result);
+  } catch (e) {
+    if (job === state.job) showError(e.message || String(e));
+  } finally {
+    if (job === state.job) setBusy(false);
+  }
 }
 
 function tick() {
@@ -538,7 +663,7 @@ function download(fmt) {
   const blob = new Blob([out], { type: "text/plain;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `${state.videoId}.${state.result?.target_lang || "sub"}.${fmt}`;
+  a.download = `${state.videoId || (state.localFile ? fileBase(state.localFile) : "subtitles")}.${state.result?.target_lang || "sub"}.${fmt}`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
