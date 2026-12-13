@@ -20,6 +20,14 @@
     <button id="go" type="submit">번역해서 보기</button>
   </form>
 
+  <div class="file-start">
+    <span class="or">또는</span>
+    <span class="file-start-title">🎞 영상 파일로 시작</span>
+    <input id="video-file" type="file" accept="video/*,audio/*" title="자막을 만들 영상 파일">
+    <button id="video-go" type="button">소리 인식해서 자막 만들기</button>
+    <span class="hint">YouTube 링크 없이, 가진 영상 파일을 올리면 소리를 알아듣고 위에서 고른 언어로 번역한 자막을 띄웁니다. 자막을 입혀 저장할 수도 있습니다. 파일은 서버로 보내지 않고, 소리만 잘라서 음성 인식에 보냅니다.</span>
+  </div>
+
   <section id="library" class="library" hidden>
     <h2>번역된 영상</h2>
     <ul id="library-list"></ul>
@@ -51,6 +59,7 @@
     <section class="player-col">
       <div id="stage" class="stage">
         <div id="player"></div>
+        <video id="local-video" playsinline controls controlslist="nofullscreen" hidden></video>
         <div id="overlay" class="overlay"><div id="cap-orig" class="cap orig"></div><div id="cap-tr" class="cap tr"></div></div>
         <div class="fs-bar" id="fs-bar">
           <select id="fs-mode" aria-label="자막 표시">
