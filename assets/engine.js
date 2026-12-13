@@ -2,8 +2,6 @@
 // scripts/translate.mjs). Videos translated by the job are stored in data/;
 // uploaded subtitle files are translated right in the browser.
 
-import { claudeParams, readTranslations } from "./claude.js";
-
 export const LANGUAGES = {
   ko: "Korean", en: "English", ja: "Japanese", "zh-Hans": "Simplified Chinese",
   "zh-Hant": "Traditional Chinese", es: "Spanish", fr: "French", de: "German",
@@ -76,12 +74,6 @@ async function pool(items, limit, fn) {
   await Promise.all(workers);
 }
 
-function chunks(n, size) {
-  const out = [];
-  for (let i = 0; i < n; i += size) out.push([i, Math.min(n, i + size)]);
-  return out;
-}
-
 // ------------------------------------------------------------- Google (free, unofficial endpoint)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const GOOGLE_RETRY = { tries: 4, baseMs: 1500 };
@@ -96,7 +88,8 @@ async function googleTranslate(text, target, source = "auto") {
     try { r = await fetch(u); } catch { r = null; }
     if (r?.ok) {
       const data = await r.json();
-      return (data[0] || []).map((p) => p[0]).join("");
+      // data[2] is the language Google detected when source is "auto".
+      return { text: (data[0] || []).map((p) => p[0]).join(""), lang: data[2] || null };
     }
     const retryable = !r || r.status === 429 || r.status >= 500;
     if (!retryable || attempt + 1 >= GOOGLE_RETRY.tries) {
@@ -106,8 +99,12 @@ async function googleTranslate(text, target, source = "auto") {
   }
 }
 
-export async function translateWithGoogle(segments, target, onProgress) {
+// Translates every segment in place and returns the source language Google
+// detected most often (e.g. "en"), so callers don't need to know it up front.
+export async function translateWithGoogle(segments, target, onProgress, source = "auto") {
   const tl = target === "zh-Hans" ? "zh-CN" : target === "zh-Hant" ? "zh-TW" : target;
+  const seen = new Map();
+  const note = (lang) => lang && seen.set(lang, (seen.get(lang) || 0) + 1);
   // Group lines into requests of ~1500 chars, one line per row.
   const groups = [];
   let cur = [], len = 0;
@@ -119,60 +116,12 @@ export async function translateWithGoogle(segments, target, onProgress) {
   let done = 0;
   await pool(groups, 2, async (idx) => {
     const joined = idx.map((i) => segments[i].text.replace(/\n/g, " ")).join("\n");
-    const lines = (await googleTranslate(joined, tl)).split("\n");
+    const res = await googleTranslate(joined, tl, source);
+    note(res.lang);
+    const lines = res.text.split("\n");
     if (lines.length === idx.length) idx.forEach((i, k) => { segments[i].translation = lines[k].trim(); });
-    else for (const i of idx) segments[i].translation = (await googleTranslate(segments[i].text, tl)).trim();
+    else for (const i of idx) segments[i].translation = (await googleTranslate(segments[i].text, tl, source)).text.trim();
     onProgress?.(++done, groups.length);
   });
-}
-
-// ------------------------------------------------------------- Claude
-// In the browser this uses the visitor's own key (straight to api.anthropic.com);
-// in GitHub Actions it uses the ANTHROPIC_API_KEY repository secret.
-
-// Pinned copy kept in the repo (not a CDN), since this code handles the API key.
-const SDK_URL = "./vendor/anthropic-sdk.js";
-
-async function claudeCaller(apiKey, model) {
-  const { default: Anthropic } = await import(SDK_URL);
-  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
-  return async (payload) => {
-    let msg;
-    try {
-      msg = await client.beta.messages.stream(claudeParams(model, payload)).finalMessage();
-    } catch (e) {
-      if (e instanceof Anthropic.AuthenticationError) throw new Error("Claude API 키가 올바르지 않습니다.");
-      if (e instanceof Anthropic.RateLimitError) throw new Error("Claude API 사용량 한도에 도달했습니다. 잠시 후 다시 시도하세요.");
-      if (e instanceof Anthropic.APIConnectionError) throw new Error("Claude API에 연결할 수 없습니다.");
-      if (e instanceof Anthropic.APIError) throw new Error(`Claude API 오류 (${e.status}): ${e.message}`);
-      throw e;
-    }
-    return readTranslations(msg);
-  };
-}
-
-export async function translateWithClaude(segments, target, source, { apiKey, model }, onProgress) {
-  const call = await claudeCaller(apiKey, model);
-  const batches = chunks(segments.length, 60);
-  let done = 0;
-
-  await pool(batches, 4, async ([a, b]) => {
-    const ctx = [];
-    for (let i = Math.max(0, a - 5); i < a; i++) ctx.push({ id: i, text: segments[i].text });
-    const result = new Map();
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const missing = [];
-      for (let i = a; i < b; i++) if (!result.has(i)) missing.push({ id: i, text: segments[i].text });
-      if (!missing.length) break;
-      const got = await call({
-        source_language: source ? LANGUAGES[source] || source : "auto-detect",
-        target_language: LANGUAGES[target] || target,
-        context: ctx,
-        translate: missing,
-      });
-      for (const t of got) if (t.id >= a && t.id < b) result.set(t.id, t.text);
-    }
-    for (let i = a; i < b; i++) segments[i].translation = result.get(i) || segments[i].text;
-    onProgress?.(++done, batches.length);
-  });
+  return [...seen].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
 }

@@ -67,27 +67,16 @@ test("translateWithGoogle retries 429 and gives up on other errors", async () =>
   assert.equal(calls, GOOGLE_RETRY.tries);
 });
 
-test("vendored Claude SDK sends the expected request", async () => {
-  const { default: Anthropic } = await import("../../assets/vendor/anthropic-sdk.js");
-  for (const k of ["AuthenticationError", "RateLimitError", "APIConnectionError", "APIError"]) assert.equal(typeof Anthropic[k], "function");
-  let body, headers;
-  const fetch = async (url, init) => {
-    body = JSON.parse(init.body); headers = new Headers(init.headers);
-    const ev = (t, d) => `event: ${t}\ndata: ${JSON.stringify({ type: t, ...d })}\n\n`;
-    const msg = { id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } };
-    const sse = ev("message_start", { message: msg }) + ev("content_block_start", { index: 0, content_block: { type: "text", text: "" } })
-      + ev("content_block_delta", { index: 0, delta: { type: "text_delta", text: '{"translations":[]}' } }) + ev("content_block_stop", { index: 0 })
-      + ev("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } }) + ev("message_stop", {});
-    return new Response(sse, { headers: { "content-type": "text/event-stream" } });
+test("translateWithGoogle returns the detected source language", async () => {
+  const seen = [];
+  globalThis.fetch = async (u) => {
+    const p = new URL(u).searchParams; seen.push(p.get("sl"));
+    return Response.json([[[p.get("q").toUpperCase(), ""]], null, "ja"]);
   };
-  const client = new Anthropic({ apiKey: "sk-test", dangerouslyAllowBrowser: true, fetch });
-  const msg = await client.beta.messages.stream({
-    model: "claude-opus-5-5", max_tokens: 10, messages: [{ role: "user", content: "x" }],
-    output_config: { effort: "low" }, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default",
-  }).finalMessage();
-  assert.equal(msg.content[0].text, '{"translations":[]}');
-  assert.equal(body.fallbacks, "default");
-  assert.equal(body.stream, true);
-  assert.match(headers.get("anthropic-beta"), /server-side-fallback-2026-07-01/);
-  assert.equal(headers.get("anthropic-dangerous-direct-browser-access"), "true");
+  const segs = [{ text: "konnichiwa" }];
+  assert.equal(await translateWithGoogle(segs, "ko"), "ja");
+  assert.equal(segs[0].translation, "KONNICHIWA");
+  assert.deepEqual(seen, ["auto"]);
+  await translateWithGoogle([{ text: "x" }], "ko", null, "en");
+  assert.equal(seen.at(-1), "en");
 });

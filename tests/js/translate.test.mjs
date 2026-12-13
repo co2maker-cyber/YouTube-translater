@@ -9,16 +9,6 @@ import { translateVideo, save } from "../../scripts/translate.mjs";
 const XML_EN = `<?xml version="1.0"?><transcript><text start="0.5" dur="2">Hello &amp;amp; welcome</text><text start="2.5" dur="1.5">it&amp;#39;s <b>fine</b></text></transcript>`;
 const XML_KO = `<transcript><text start="0.5" dur="2">안녕하세요, 환영합니다</text><text start="2.5" dur="1.5">괜찮아요</text></transcript>`;
 let calls = [];
-let claudeBody = null;
-
-function sse(text) {
-  const ev = (t, d) => `event: ${t}\ndata: ${JSON.stringify({ type: t, ...d })}\n\n`;
-  const msg = { id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } };
-  return ev("message_start", { message: msg }) + ev("content_block_start", { index: 0, content_block: { type: "text", text: "" } })
-    + ev("content_block_delta", { index: 0, delta: { type: "text_delta", text } }) + ev("content_block_stop", { index: 0 })
-    + ev("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } }) + ev("message_stop", {});
-}
-
 function mockFetch() {
   globalThis.fetch = async (url, init = {}) => {
     url = String(url); calls.push(url);
@@ -27,6 +17,12 @@ function mockFetch() {
       const body = JSON.parse(init.body);
       if (body.videoId === "nocaptions1") return Response.json({ playabilityStatus: { status: "OK" } });
       if (body.videoId === "blocked0001") return Response.json({ playabilityStatus: { status: "LOGIN_REQUIRED" } });
+      if (body.videoId === "notransl001") return Response.json({
+        playabilityStatus: { status: "OK" },
+        captions: { playerCaptionsTracklistRenderer: { captionTracks: [
+          { baseUrl: "https://yt/tt?lang=ja", languageCode: "ja", isTranslatable: false, name: { simpleText: "Japanese" } },
+        ] } },
+      });
       return Response.json({
         playabilityStatus: { status: "OK" },
         captions: { playerCaptionsTracklistRenderer: { captionTracks: [
@@ -36,10 +32,9 @@ function mockFetch() {
       });
     }
     if (url.startsWith("https://yt/tt")) return new Response(url.includes("tlang=ko") ? XML_KO : XML_EN);
-    if (url.includes("/v1/messages")) {
-      claudeBody = JSON.parse(init.body);
-      const lines = JSON.parse(claudeBody.messages[0].content).translate;
-      return new Response(sse(JSON.stringify({ translations: lines.map((l) => ({ id: l.id, text: `KO:${l.text}` })) })), { headers: { "content-type": "text/event-stream" } });
+    if (url.startsWith("https://translate.googleapis.com/")) {
+      const p = new URL(url).searchParams;
+      return Response.json([[[`G(${p.get("sl")}):${p.get("q")}`, ""]], null, p.get("sl")]);
     }
     throw new Error("unexpected " + url);
   };
@@ -61,25 +56,37 @@ test("getCaptions reports missing captions and blocks", async () => {
   await assert.rejects(getCaptions("blocked0001", "", ""), /차단|로그인/);
 });
 
-test("translateVideo uses Claude with the repository key, else YouTube", async () => {
+test("translateVideo detects the language and picks YouTube, then Google", async () => {
   mockFetch();
   const quiet = () => {};
-  const r = await translateVideo("https://youtu.be/dQw4w9WgXcQ", "ko", "auto", { ANTHROPIC_API_KEY: "sk-test" }, quiet);
-  assert.equal(r.engine, "claude");
-  assert.equal(r.segments[0].translation, "KO:Hello & welcome");
-  assert.equal(claudeBody.model, "claude-opus-5-5");
-
-  const y = await translateVideo("dQw4w9WgXcQ", "ko", "auto", {}, quiet);
+  const y = await translateVideo("https://youtu.be/dQw4w9WgXcQ", "ko", "auto", quiet);
+  assert.equal(y.source_lang, "en");
   assert.equal(y.engine, "youtube");
   assert.equal(y.segments[1].translation, "괜찮아요");
 
-  await assert.rejects(translateVideo("dQw4w9WgXcQ", "ko", "claude", {}, quiet), /ANTHROPIC_API_KEY/);
-  await assert.rejects(translateVideo("dQw4w9WgXcQ", "xx", "auto", {}, quiet), /언어/);
+  const g = await translateVideo("dQw4w9WgXcQ", "ko", "google", quiet);
+  assert.equal(g.engine, "google");
+  assert.equal(g.segments[0].translation, "G(en):Hello & welcome");
+
+  // YouTube can't translate this track: auto falls back to Google with the detected language.
+  const f = await translateVideo("notransl001", "ko", "auto", quiet);
+  assert.equal(f.source_lang, "ja");
+  assert.equal(f.engine, "google");
+  assert.match(f.segments[0].translation, /^G\(ja\):/);
+  await assert.rejects(translateVideo("notransl001", "ko", "youtube", quiet), /자동 번역/);
+
+  // Same language: shown as is.
+  const same = await translateVideo("dQw4w9WgXcQ", "en", "auto", quiet);
+  assert.equal(same.engine, "none");
+  assert.equal(same.segments[0].translation, "Hello & welcome");
+
+  await assert.rejects(translateVideo("dQw4w9WgXcQ", "xx", "auto", quiet), /언어/);
+  await assert.rejects(translateVideo("dQw4w9WgXcQ", "ko", "claude", quiet), /번역 방식/);
 });
 
 test("save writes the result and keeps one index entry per video and language", async () => {
   const dir = await mkdtemp(join(tmpdir(), "ytt-"));
-  const r = { video_id: "dQw4w9WgXcQ", target_lang: "ko", engine: "claude", segments: [{ text: "a" }] };
+  const r = { video_id: "dQw4w9WgXcQ", target_lang: "ko", engine: "google", segments: [{ text: "a" }] };
   await save(r, dir, "Title");
   await save({ ...r, target_lang: "ja" }, dir, "Title");
   await save(r, dir, "Title 2");

@@ -1,37 +1,56 @@
 // Translation queue job, run by .github/workflows/translate.yml:
-//   node scripts/translate.mjs <YouTube link> <target language> [auto|claude|youtube|google]
+//   node scripts/translate.mjs <YouTube link> <target language> [auto|youtube|google]
 //
-// Fetches the captions, translates them (Claude with the ANTHROPIC_API_KEY
-// repository secret, or YouTube's/Google's free translation), and writes
+// Fetches the captions (their language is detected from the caption track),
+// translates them with YouTube's own translation or Google Translate, and writes
 //   data/<videoId>.<target>.json   the result the site loads
 //   data/index.json                the list of translated videos shown on the site
 // The workflow then commits data/ so GitHub Pages serves it.
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { extractVideoId, LANGUAGES, translateWithClaude, translateWithGoogle } from "../assets/engine.js";
+import { extractVideoId, LANGUAGES, translateWithGoogle } from "../assets/engine.js";
 import { getCaptions } from "./youtube.mjs";
 
-export async function translateVideo(input, target, engine = "auto", env = process.env, log = console.log) {
+const base = (code) => (code || "").split("-")[0].toLowerCase();
+
+// engine: "auto" tries YouTube's translation and falls back to Google;
+// "youtube" or "google" uses only that one.
+export async function translateVideo(input, target, engine = "auto", log = console.log) {
   const videoId = extractVideoId(input);
   if (!LANGUAGES[target]) throw new Error(`지원하지 않는 언어입니다: ${target}`);
-  if (engine === "auto") engine = env.ANTHROPIC_API_KEY ? "claude" : "youtube";
-  if (engine === "claude" && !env.ANTHROPIC_API_KEY) throw new Error("Claude 번역을 쓰려면 저장소 비밀값 ANTHROPIC_API_KEY를 넣으세요.");
+  if (!["auto", "youtube", "google"].includes(engine)) throw new Error(`알 수 없는 번역 방식입니다: ${engine}`);
 
   log(`자막 가져오는 중: ${videoId}`);
-  const data = await getCaptions(videoId, "", engine === "youtube" ? target : "");
-  const segments = data.segments;
-  log(`자막 ${segments.length}줄 (${data.source_lang}), ${engine}로 ${target} 번역`);
-
-  const progress = (d, t) => log(`  번역 ${d}/${t}`);
-  if (engine === "claude") {
-    await translateWithClaude(segments, target, data.source_lang, { apiKey: env.ANTHROPIC_API_KEY, model: env.CLAUDE_MODEL }, progress);
-  } else if (engine === "google") {
-    await translateWithGoogle(segments, target, progress);
-  } else if (engine !== "youtube") {
-    throw new Error(`알 수 없는 번역 방식입니다: ${engine}`);
+  let data;
+  if (engine !== "google") {
+    try {
+      data = await getCaptions(videoId, "", target);
+    } catch (e) {
+      // Only a track YouTube can't translate is worth retrying with Google.
+      if (engine === "youtube" || !/자동 번역을 지원하지/.test(e.message)) throw e;
+      log("YouTube 자동번역을 쓸 수 없어 Google 번역으로 바꿉니다.");
+    }
   }
-  return { video_id: videoId, source_lang: data.source_lang, target_lang: target, engine, segments };
+  data = data || (await getCaptions(videoId, "", ""));
+  const source = data.source_lang;
+  const segments = data.segments;
+  log(`자막 ${segments.length}줄, 원문 언어: ${source} (자막에서 인식)`);
+
+  let used;
+  if (base(source) === base(target)) {
+    // Already in the target language: show the captions as they are.
+    for (const s of segments) s.translation = s.text;
+    used = "none";
+  } else if (data.translated_to && segments.some((s) => s.translation)) {
+    used = "youtube";
+  } else {
+    if (engine === "youtube") throw new Error("YouTube 자동번역 결과가 비어 있습니다. 번역 방식을 auto나 google로 바꿔 보세요.");
+    log(`Google 번역으로 ${target} 번역`);
+    await translateWithGoogle(segments, target, (d, t) => log(`  번역 ${d}/${t}`), base(source) || "auto");
+    used = "google";
+  }
+  return { video_id: videoId, source_lang: source, target_lang: target, engine: used, segments };
 }
 
 async function videoTitle(videoId) {

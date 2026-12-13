@@ -30,22 +30,9 @@
       <summary>자막 파일 직접 업로드 (자막이 없는 영상용)</summary>
       <div class="row">
         <input id="file" type="file" accept=".srt,.vtt,text/vtt">
-        <select id="engine" title="번역 방식"></select>
         <button id="upload" type="button">파일로 번역</button>
       </div>
-      <p class="hint">SRT 또는 VTT 파일을 올리면 위에 입력한 영상과 함께 재생됩니다.</p>
-    </details>
-
-    <details id="settings" class="advanced">
-      <summary>설정</summary>
-      <label class="field">Claude API 키 <small>(자막 파일을 Claude로 번역할 때만, 이 브라우저에만 저장)</small>
-        <input id="api-key" type="password" placeholder="sk-ant-..." autocomplete="off">
-      </label>
-      <label class="field">Claude 모델
-        <input id="model" type="text" placeholder="claude-opus-5-5">
-      </label>
-      <div class="row"><button id="save-settings" type="button">저장</button><span id="saved" class="hint"></span></div>
-      <p class="hint">API 키는 이 브라우저의 저장소에만 보관되고 api.anthropic.com으로만 전송됩니다. 공용 PC에서는 입력하지 마세요.</p>
+      <p class="hint">SRT 또는 VTT 파일을 올리면 원문 언어를 자동으로 알아내 Google 번역으로 번역하고, 위에 입력한 영상과 함께 재생합니다.</p>
     </details>
   </div>
 

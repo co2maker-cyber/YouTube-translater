@@ -5,10 +5,6 @@ const CFG = window.APP_CONFIG || {};
 const state = {
   player: null, ready: false, segments: [], current: -1, offset: 0, videoId: null, result: null,
 };
-const settings = {
-  get apiKey() { return localStorage.getItem("apiKey") || ""; },
-  get model() { return localStorage.getItem("model") || CFG.claudeModel || "claude-opus-5-5"; },
-};
 
 init();
 
@@ -17,9 +13,6 @@ async function init() {
   for (const [code, name] of Object.entries(engine.LANGUAGES)) $("target").add(new Option(`${koName(code) || name} (${code})`, code));
   $("target").value = localStorage.getItem("target") || "ko";
 
-  $("api-key").value = settings.apiKey;
-  $("model").value = localStorage.getItem("model") || "";
-  fillEngines();
   renderLibrary();
 
   const params = new URLSearchParams(location.search);
@@ -28,19 +21,6 @@ async function init() {
     if (params.get("lang")) $("target").value = params.get("lang");
     start();
   }
-}
-
-function fillEngines() {
-  const sel = $("engine");
-  const prev = localStorage.getItem("engine") || sel.value || "auto";
-  sel.innerHTML = "";
-  // Only for uploaded subtitle files; linked videos come pre-translated from data/.
-  const claude = !!settings.apiKey;
-  const opts = [["google", "Google 번역 (무료)"], ["claude", claude ? "Claude (내 키)" : "Claude (설정에 API 키 필요)", !claude]];
-  for (const [v, label, disabled] of opts) {
-    const o = new Option(label, v); o.disabled = !!disabled; sel.add(o);
-  }
-  sel.value = [...sel.options].some((o) => o.value === prev && !o.disabled) ? prev : "google";
 }
 
 async function renderLibrary() {
@@ -78,14 +58,6 @@ function koName(code) {
 
 $("form").addEventListener("submit", (e) => { e.preventDefault(); start(); });
 $("upload").addEventListener("click", () => start(true));
-$("save-settings").addEventListener("click", async () => {
-  const set = (k, v) => (v ? localStorage.setItem(k, v) : localStorage.removeItem(k));
-  set("apiKey", $("api-key").value.trim());
-  set("model", $("model").value.trim());
-  fillEngines();
-  $("saved").textContent = "저장했습니다.";
-  setTimeout(() => ($("saved").textContent = ""), 2000);
-});
 $("mode").addEventListener("change", () => setMode($("mode").value));
 $("fs-mode").addEventListener("change", () => setMode($("fs-mode").value));
 $("size").addEventListener("input", () => setSize(+$("size").value));
@@ -103,7 +75,6 @@ async function start(useFile = false) {
   if (!url) return showError("YouTube 링크를 입력하세요.");
   const target = $("target").value;
   localStorage.setItem("target", target);
-  localStorage.setItem("engine", $("engine").value);
 
   setBusy(true, "요청 중…", 0.02);
   try {
@@ -131,21 +102,12 @@ async function runBrowser(url, target, useFile) {
   }
 
   loadVideo(videoId);
-  const eng = $("engine").value;
-  if (eng === "claude" && !settings.apiKey) throw new Error("Claude 번역을 쓰려면 '설정'에서 API 키를 입력하세요.");
   const f = $("file").files[0];
   if (!f) throw new Error("자막 파일을 선택하세요.");
   const segments = engine.parseSubtitles(await f.text());
-
-  const progress = (d, t) => setBusy(true, `번역 중… (${d}/${t})`, 0.1 + 0.9 * d / t);
-  if (eng === "claude") {
-    setBusy(true, `Claude로 ${segments.length}줄 번역 중…`, 0.1);
-    await engine.translateWithClaude(segments, target, null, { apiKey: settings.apiKey, model: settings.model }, progress);
-  } else {
-    setBusy(true, `Google로 ${segments.length}줄 번역 중…`, 0.1);
-    await engine.translateWithGoogle(segments, target, progress);
-  }
-  return { video_id: videoId, source_lang: null, target_lang: target, engine: eng, segments };
+  setBusy(true, `Google로 ${segments.length}줄 번역 중…`, 0.1);
+  const source = await engine.translateWithGoogle(segments, target, (d, t) => setBusy(true, `번역 중… (${d}/${t})`, 0.1 + 0.9 * d / t));
+  return { video_id: videoId, source_lang: source, target_lang: target, engine: "google", segments };
 }
 
 function showResult(result) {
@@ -158,8 +120,9 @@ function showResult(result) {
   }
   state.current = -1;
   renderTranscript();
-  const names = { claude: "Claude", youtube: "YouTube 자동번역", google: "Google 번역" };
-  $("meta").textContent = `원문 언어: ${result.source_lang || "?"} → ${result.target_lang} · 번역: ${names[result.engine] || result.engine} · 자막 ${state.segments.length}줄`;
+  const names = { youtube: "YouTube 자동번역", google: "Google 번역", none: "번역 안 함 (같은 언어)" };
+  const lang = (c) => (c ? `${koName(c) || c}` : "?");
+  $("meta").textContent = `원문 언어: ${lang(result.source_lang)} (자동 인식) → ${lang(result.target_lang)} · 번역: ${names[result.engine] || result.engine} · 자막 ${state.segments.length}줄`;
 }
 
 // ------------------------------------------------------------- player

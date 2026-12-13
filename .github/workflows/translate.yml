@@ -1,12 +1,6 @@
 # 번역 대기열: Actions 탭 → "Translate video" → Run workflow 에서 YouTube 링크를 넣으면
-# 자막을 가져와 번역하고 data/에 저장한 뒤 사이트를 다시 빌드합니다.
-#
-# 저장소 비밀값 (Settings → Secrets and variables → Actions):
-#   ANTHROPIC_API_KEY  (선택) Claude 번역에 쓸 키. 없으면 YouTube 자동번역을 씁니다.
-# 저장소 변수 (같은 화면의 Variables 탭, 선택):
-#   CLAUDE_MODEL       기본 claude-opus-5-5
-#
-# 저장소에 쓰기 권한이 있는 사람만 실행할 수 있으므로 키 비용은 직접 실행한 만큼만 나갑니다.
+# 자막을 가져와(원문 언어는 자막에서 자동 인식) YouTube 자동번역 또는 Google 번역으로
+# 번역하고 data/에 저장한 뒤 사이트를 다시 빌드합니다. 키나 비밀값은 필요 없습니다.
 name: Translate video
 
 on:
@@ -21,10 +15,10 @@ on:
         default: ko
         options: [ko, en, ja, zh-Hans, zh-Hant, es, fr, de, pt, ru, vi, th, id, it, ar, hi, tr]
       engine:
-        description: "번역 방식 (auto: 키가 있으면 Claude, 없으면 YouTube 자동번역)"
+        description: "번역 방식 (auto: YouTube 자동번역, 안 되면 Google 번역)"
         type: choice
         default: auto
-        options: [auto, claude, youtube, google]
+        options: [auto, youtube, google]
 
 concurrency:
   group: translate # 결과 커밋이 겹치지 않게 한 번에 하나씩
@@ -50,9 +44,6 @@ jobs:
           node-version: 22
 
       - name: Translate
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
         run: node scripts/translate.mjs "$URL" "$TARGET" "$ENGINE"
 
       - name: Commit result
