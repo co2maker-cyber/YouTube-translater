@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker from "../../worker/worker.js";
+import worker, { RETRY } from "../../worker/worker.js";
+RETRY.delayMs = 1;
 
 const XML = `<transcript><text start="0.5" dur="2">Hello &amp;amp; welcome</text></transcript>`;
+let blockNext = 0; // how many upcoming watch-page requests YouTube refuses
 globalThis.fetch = async (url, init = {}) => {
   url = String(url);
+  if (url.startsWith("https://www.youtube.com/watch") && blockNext > 0) { blockNext--; return new Response("", { status: 429 }); }
   if (url.startsWith("https://www.youtube.com/watch")) return new Response(`"INNERTUBE_API_KEY": "K"`);
   if (url.includes("/youtubei/v1/player")) {
     if (JSON.parse(init.body).videoId === "nocaptions1") return Response.json({ playabilityStatus: { status: "OK" } });
@@ -52,4 +55,14 @@ test("validates input and passes YouTube errors through", async () => {
 
 test("everything else is the site", async () => {
   assert.equal(await (await get("/assets/app.js")).text(), "asset:/assets/app.js");
+});
+
+test("retries when YouTube refuses a request, then gives up", async () => {
+  blockNext = 2;
+  assert.equal((await get("/api/captions?v=dQw4w9WgXcQ&lang=en")).status, 200);
+  blockNext = 3;
+  const r = await get("/api/captions?v=dQw4w9WgXcQ&lang=ja");
+  assert.equal(r.status, 429);
+  assert.match((await r.json()).error, /차단/);
+  blockNext = 0;
 });

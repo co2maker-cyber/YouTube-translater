@@ -41,7 +41,7 @@ export default {
     if (hit) return withHeaders(hit, headers);
 
     try {
-      const body = await getCaptions(v, lang, tlang);
+      const body = await withRetry(() => getCaptions(v, lang, tlang));
       const res = json(body, 200, { "Cache-Control": "public, max-age=21600" });
       if (cache) ctx?.waitUntil?.(cache.put(key, res.clone()));
       return withHeaders(res, headers);
@@ -50,6 +50,20 @@ export default {
     }
   },
 };
+
+// YouTube refuses some requests from Cloudflare (429) and lets the next one
+// through, so try a few times before giving up.
+export const RETRY = { tries: 3, delayMs: 400 };
+async function withRetry(fn) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e.status !== 429 || attempt >= RETRY.tries) throw e;
+      await new Promise((r) => setTimeout(r, RETRY.delayMs * attempt));
+    }
+  }
+}
 
 function cors(request, env) {
   const allowed = (env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
