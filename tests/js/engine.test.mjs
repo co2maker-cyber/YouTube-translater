@@ -98,3 +98,16 @@ test("translation queue: finds the run for a video and estimates time", async ()
   assert.equal(formatDuration(120), "2분");
   assert.equal(formatDuration(9.6), "10초");
 });
+
+test("relayCaptions calls the Worker and marks an unreachable relay", async () => {
+  const { relayCaptions } = await import("../../assets/engine.js");
+  globalThis.fetch = async (u) => {
+    assert.equal(String(u), "https://w.dev/api/captions?v=dQw4w9WgXcQ&tlang=ko");
+    return Response.json({ error: "이 영상에는 자막이 없습니다." }, { status: 404 });
+  };
+  await assert.rejects(relayCaptions("https://w.dev/")("dQw4w9WgXcQ", "", "ko"), (e) => /자막이 없습니다/.test(e.message) && !e.relayDown);
+  globalThis.fetch = async () => new Response("<html>not found</html>", { status: 404 });
+  await assert.rejects(relayCaptions("https://w.dev/")("dQw4w9WgXcQ", "", ""), (e) => e.relayDown === true);
+  globalThis.fetch = async () => { throw new TypeError("network"); };
+  await assert.rejects(relayCaptions("https://w.dev/")("dQw4w9WgXcQ", "", ""), (e) => e.relayDown === true);
+});

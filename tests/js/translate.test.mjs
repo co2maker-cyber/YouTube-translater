@@ -31,7 +31,10 @@ function mockFetch() {
         ] } },
       });
     }
-    if (url.startsWith("https://yt/tt")) return new Response(url.includes("tlang=ko") ? XML_KO : XML_EN);
+    if (url.startsWith("https://yt/tt")) {
+      if (url.includes("tlang=ja")) return new Response("", { status: 429 }); // YouTube rate-limits auto-translation
+      return new Response(url.includes("tlang=ko") ? XML_KO : XML_EN);
+    }
     if (url.startsWith("https://translate.googleapis.com/")) {
       const p = new URL(url).searchParams;
       return Response.json([[[`G(${p.get("sl")}):${p.get("q")}`, ""]], null, p.get("sl")]);
@@ -74,6 +77,12 @@ test("translateVideo detects the language and picks YouTube, then Google", async
   assert.equal(f.engine, "google");
   assert.match(f.segments[0].translation, /^G\(ja\):/);
   await assert.rejects(translateVideo("notransl001", "ko", "youtube", quiet), /자동 번역/);
+
+  // YouTube answers 429 to its auto-translation only: auto keeps the captions and uses Google.
+  const rl = await translateVideo("dQw4w9WgXcQ", "ja", "auto", quiet);
+  assert.equal(rl.engine, "google");
+  assert.match(rl.segments[0].translation, /^G\(en\):Hello/);
+  await assert.rejects(translateVideo("dQw4w9WgXcQ", "ja", "youtube", quiet), /자동번역을 가져오지 못했습니다/);
 
   // Same language: shown as is.
   const same = await translateVideo("dQw4w9WgXcQ", "en", "auto", quiet);
