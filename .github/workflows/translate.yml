@@ -1,0 +1,72 @@
+# 번역 대기열: Actions 탭 → "Translate video" → Run workflow 에서 YouTube 링크를 넣으면
+# 자막을 가져와 번역하고 data/에 저장한 뒤 사이트를 다시 빌드합니다.
+#
+# 저장소 비밀값 (Settings → Secrets and variables → Actions):
+#   ANTHROPIC_API_KEY  (선택) Claude 번역에 쓸 키. 없으면 YouTube 자동번역을 씁니다.
+# 저장소 변수 (같은 화면의 Variables 탭, 선택):
+#   CLAUDE_MODEL       기본 claude-opus-5-5
+#
+# 저장소에 쓰기 권한이 있는 사람만 실행할 수 있으므로 키 비용은 직접 실행한 만큼만 나갑니다.
+name: Translate video
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "YouTube 링크 또는 영상 ID"
+        required: true
+      target:
+        description: "번역할 언어"
+        type: choice
+        default: ko
+        options: [ko, en, ja, zh-Hans, zh-Hant, es, fr, de, pt, ru, vi, th, id, it, ar, hi, tr]
+      engine:
+        description: "번역 방식 (auto: 키가 있으면 Claude, 없으면 YouTube 자동번역)"
+        type: choice
+        default: auto
+        options: [auto, claude, youtube, google]
+
+concurrency:
+  group: translate # 결과 커밋이 겹치지 않게 한 번에 하나씩
+  cancel-in-progress: false
+
+permissions:
+  contents: write # data/ 커밋
+  pages: write # GitHub Pages 다시 빌드 요청
+
+jobs:
+  translate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      URL: ${{ inputs.url }}
+      TARGET: ${{ inputs.target }}
+      ENGINE: ${{ inputs.engine }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Translate
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
+        run: node scripts/translate.mjs "$URL" "$TARGET" "$ENGINE"
+
+      - name: Commit result
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add data
+          if git diff --cached --quiet; then echo "바뀐 내용이 없습니다."; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "번역 추가 ($TARGET)"
+          git pull --rebase --quiet
+          git push
+          # GITHUB_TOKEN으로 한 푸시는 Pages 빌드를 깨우지 않을 수 있어 직접 요청합니다.
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" || echo "::warning::Pages 빌드 요청 실패. 다음 커밋 때 반영됩니다."
+          echo "### 번역 완료" >> "$GITHUB_STEP_SUMMARY"
+          echo "1~2분 뒤 사이트의 '번역된 영상' 목록에 나타납니다: https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/" >> "$GITHUB_STEP_SUMMARY"

@@ -86,3 +86,11 @@ button:disabled { opacity: .5; cursor: progress; }
 .stage.pseudo-fs { position: fixed; inset: 0; z-index: 1000; }
 body.no-scroll { overflow: hidden; }
 .is-fs .overlay { bottom: max(9%, calc(env(safe-area-inset-bottom) + 48px)); }
+
+/* 번역된 영상 목록 */
+.library { max-width: 1280px; margin: 12px auto; padding: 0 20px; }
+.library h2 { font-size: 15px; margin: 8px 0; opacity: .8; }
+.library ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.library button { text-align: left; max-width: 100%; }
+.library .lang { opacity: .65; font-size: .9em; }
+.error a { color: inherit; font-weight: 600; }

@@ -1,6 +1,6 @@
-// 사이트 기본 설정. Cloudflare Worker를 배포한 뒤 주소를 넣어 두면
-// 방문자가 따로 설정하지 않아도 링크만으로 자막을 가져옵니다.
+// 사이트 기본 설정.
 window.APP_CONFIG = {
-  workerUrl: "", // 예: "https://yt-caption-relay.<계정>.workers.dev"
+  // 번역 대기열(GitHub Actions)이 있는 저장소. 아직 번역되지 않은 영상일 때 안내 링크에 씁니다.
+  repo: "co2maker-cyber/YouTube-translater",
   claudeModel: "claude-opus-5-5",
 };

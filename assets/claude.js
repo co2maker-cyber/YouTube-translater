@@ -1,5 +1,5 @@
-// Shared by the browser (own API key) and the caption relay Worker (site key),
-// so both send Claude the same request and read the reply the same way.
+// Shared by the site (visitor's own API key) and the GitHub Actions translation
+// job (repository secret), so both send Claude the same request and read the reply the same way.
 
 export const MAX_LINES = 80;
 

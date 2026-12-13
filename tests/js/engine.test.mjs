@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { extractVideoId, parseSubtitles, translateWithGoogle, fetchCaptions } from "../../assets/engine.js";
+import { extractVideoId, parseSubtitles, translateWithGoogle, loadStored, loadLibrary } from "../../assets/engine.js";
 
 test("extractVideoId", () => {
   for (const u of ["https://youtu.be/dQw4w9WgXcQ?si=x", "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
@@ -29,13 +29,17 @@ test("translateWithGoogle batches lines and falls back per line on mismatch", as
   assert.deepEqual(seen, ["a\nb", "a", "b"]);
 });
 
-test("fetchCaptions needs a worker URL and surfaces errors", async () => {
-  await assert.rejects(fetchCaptions("", "dQw4w9WgXcQ"), /Worker/);
+test("loadStored returns null for videos not translated yet", async () => {
   globalThis.fetch = async (u) => {
-    assert.equal(String(u), "https://w.dev/captions?v=dQw4w9WgXcQ&tlang=ko");
-    return Response.json({ error: "이 영상에는 자막이 없습니다." }, { status: 404 });
+    if (String(u) === "data/dQw4w9WgXcQ.ko.json") return Response.json({ video_id: "dQw4w9WgXcQ", segments: [] });
+    if (String(u) === "data/index.json") return Response.json([{ video_id: "dQw4w9WgXcQ", target_lang: "ko" }]);
+    return new Response("not found", { status: 404 });
   };
-  await assert.rejects(fetchCaptions("https://w.dev", "dQw4w9WgXcQ", "ko"), /자막이 없습니다/);
+  assert.equal((await loadStored("dQw4w9WgXcQ", "ko")).video_id, "dQw4w9WgXcQ");
+  assert.equal(await loadStored("dQw4w9WgXcQ", "ja"), null);
+  assert.equal((await loadLibrary()).length, 1);
+  globalThis.fetch = async () => new Response("", { status: 404 });
+  assert.deepEqual(await loadLibrary(), []);
 });
 
 test("translateWithGoogle retries 429 and gives up on other errors", async () => {
@@ -86,26 +90,4 @@ test("vendored Claude SDK sends the expected request", async () => {
   assert.equal(body.stream, true);
   assert.match(headers.get("anthropic-beta"), /server-side-fallback-2026-07-01/);
   assert.equal(headers.get("anthropic-dangerous-direct-browser-access"), "true");
-});
-
-test("translateWithClaude uses the Worker when there is no own key", async () => {
-  const { translateWithClaude, siteClaudeAvailable } = await import("../../assets/engine.js");
-  const posts = [];
-  globalThis.fetch = async (u, init) => {
-    u = String(u);
-    if (u.endsWith("/health")) return Response.json({ ok: true, claude: true });
-    assert.equal(u, "https://w.dev/translate");
-    const p = JSON.parse(init.body); posts.push(p);
-    return Response.json({ translations: p.translate.map((t) => ({ id: t.id, text: t.text.toUpperCase() })) });
-  };
-  assert.equal(await siteClaudeAvailable("https://w.dev"), true);
-  assert.equal(await siteClaudeAvailable(""), false);
-  const segs = Array.from({ length: 70 }, (_, i) => ({ text: `l${i}` }));
-  await translateWithClaude(segs, "ko", "en", { workerUrl: "https://w.dev" });
-  assert.equal(posts.length, 2);
-  assert.equal(posts[1].context.length, 5);
-  assert.equal(segs[69].translation, "L69");
-
-  globalThis.fetch = async () => Response.json({ error: "번역 요청이 너무 많습니다." }, { status: 429 });
-  await assert.rejects(translateWithClaude([{ text: "a" }], "ko", null, { workerUrl: "https://w.dev" }), /너무 많습니다/);
 });
