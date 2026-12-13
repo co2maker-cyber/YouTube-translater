@@ -27,7 +27,13 @@ YouTube 링크를 붙여넣으면 영상의 자막을 가져와 원하는 언어
    ```
    `worker/wrangler.toml`의 `ALLOWED_ORIGINS`는 `"https://co2maker-cyber.github.io"`로 정해 두어 다른 사이트에서는 쓸 수 없습니다. 저장소를 다른 계정으로 옮기면 이 값을 바꾸고 다시 배포하세요.
 3. **Worker 주소 연결**: `assets/config.js`의 `workerUrl`에 주소를 넣어 커밋하면 모든 방문자가 바로 쓸 수 있습니다. 또는 사이트의 **설정**에서 입력해도 됩니다(그 브라우저에만 저장).
-4. **Claude 번역(선택)**: 사이트의 **설정**에 본인 Anthropic API 키를 넣으면 Claude로 번역합니다. 키는 그 브라우저에만 저장되고 api.anthropic.com으로만 전송됩니다. Claude SDK는 외부 CDN이 아니라 저장소의 `assets/vendor/anthropic-sdk.js`(1.20.0 고정)에서 불러옵니다. 키가 없으면 YouTube 자동번역이나 Google 번역을 씁니다.
+4. **사이트 키로 Claude 번역 제공(선택)**: 방문자가 키 없이 Claude 번역을 쓰게 하려면, 사이트 주인의 키를 Worker 비밀값으로 넣고 다시 배포합니다.
+   ```bash
+   cd worker
+   npx wrangler secret put ANTHROPIC_API_KEY   # 키를 물어보면 붙여 넣기 (코드나 채팅에 쓰지 마세요)
+   ```
+   키는 Worker 안에만 있고 페이지에는 보이지 않습니다. 모든 방문자의 번역 비용이 이 키로 청구되므로 Worker가 다음을 막습니다: `ALLOWED_ORIGINS` 밖의 사이트, 방문자 IP마다 1분에 20번(한 번에 최대 80줄)을 넘는 요청. 모델은 `wrangler.toml`의 `CLAUDE_MODEL`로 정합니다. 사이트 확인은 브라우저에만 통하고 IP 제한도 완벽하지 않으므로, **Claude Console에서 이 키의 월 사용 한도를 꼭 정해 두세요.** 키를 빼려면 `npx wrangler secret delete ANTHROPIC_API_KEY`.
+5. **본인 키로 Claude 번역(선택)**: 사이트의 **설정**에 본인 Anthropic API 키를 넣으면 사이트 키 대신 그 키로 번역합니다. 키는 그 브라우저에만 저장되고 api.anthropic.com으로만 전송됩니다. Claude SDK는 외부 CDN이 아니라 저장소의 `assets/vendor/anthropic-sdk.js`(1.20.0 고정)에서 불러옵니다. 키가 없으면 YouTube 자동번역이나 Google 번역을 씁니다.
 
 Worker 없이도 **자막 파일 업로드**로는 번역할 수 있습니다.
 

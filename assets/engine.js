@@ -1,6 +1,8 @@
 // Browser-only mode (e.g. GitHub Pages): captions come from the caption relay
 // Worker or an uploaded file; translation runs in the browser.
 
+import { claudeParams, readTranslations } from "./claude.js";
+
 export const LANGUAGES = {
   ko: "Korean", en: "English", ja: "Japanese", "zh-Hans": "Simplified Chinese",
   "zh-Hant": "Traditional Chinese", es: "Spanish", fr: "French", de: "German",
@@ -118,57 +120,22 @@ export async function translateWithGoogle(segments, target, onProgress) {
   });
 }
 
-// ------------------------------------------------------------- Claude (user's own API key)
-const SYSTEM_PROMPT = `You are a professional subtitle translator.
-You receive numbered subtitle lines from a video transcript and translate each line into the target language.
-
-- Translate every line in the "translate" list, keeping the same id. Output exactly one translation per id.
-- Lines in "context" were translated earlier; use them only to keep meaning, names and tone consistent. Do not output them.
-- Auto-generated captions often split sentences across lines and lack punctuation. Translate so that each line reads naturally on screen while staying aligned with what is said in that line's time window; do not move content between lines.
-- Keep subtitles concise and natural, as a native speaker would write them. Keep proper nouns, brand names and code as appropriate for the target language.
-- Sound tags like [Music] or [Applause] should be translated as tags, e.g. [음악].
-- If a line is already in the target language, return it unchanged.`;
-
-const SCHEMA = {
-  type: "object",
-  properties: {
-    translations: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: { id: { type: "integer" }, text: { type: "string" } },
-        required: ["id", "text"],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ["translations"],
-  additionalProperties: false,
-};
+// ------------------------------------------------------------- Claude
+// Two ways to reach Claude: the visitor's own API key (straight from this
+// browser to api.anthropic.com), or the site owner's key kept as a secret in
+// the caption relay Worker (POST /translate). The key never reaches the page
+// in the second case.
 
 // Pinned copy kept in the repo (not a CDN), since this code handles the API key.
 const SDK_URL = "./vendor/anthropic-sdk.js";
 
-export async function translateWithClaude(segments, target, source, { apiKey, model }, onProgress) {
+async function ownKeyCaller(apiKey, model) {
   const { default: Anthropic } = await import(SDK_URL);
-  // The key never leaves this browser except to api.anthropic.com.
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
-  const batches = chunks(segments.length, 60);
-  let done = 0;
-
-  const call = async (payload) => {
+  return async (payload) => {
     let msg;
     try {
-      const stream = client.beta.messages.stream({
-        model: model || "claude-opus-5-5",
-        max_tokens: 32000,
-        system: SYSTEM_PROMPT,
-        messages: [{ role: "user", content: JSON.stringify(payload) }],
-        output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
-        betas: ["server-side-fallback-2026-07-01"],
-        fallbacks: "default",
-      });
-      msg = await stream.finalMessage();
+      msg = await client.beta.messages.stream(claudeParams(model, payload)).finalMessage();
     } catch (e) {
       if (e instanceof Anthropic.AuthenticationError) throw new Error("Claude API 키가 올바르지 않습니다.");
       if (e instanceof Anthropic.RateLimitError) throw new Error("Claude API 사용량 한도에 도달했습니다. 잠시 후 다시 시도하세요.");
@@ -176,15 +143,39 @@ export async function translateWithClaude(segments, target, source, { apiKey, mo
       if (e instanceof Anthropic.APIError) throw new Error(`Claude API 오류 (${e.status}): ${e.message}`);
       throw e;
     }
-    if (msg.stop_reason === "refusal") throw new Error("Claude가 이 자막의 번역을 거절했습니다.");
-    if (msg.stop_reason === "max_tokens") throw new Error("번역 응답이 너무 깁니다.");
-    const text = msg.content.find((b) => b.type === "text")?.text || "{}";
-    const out = new Map();
-    for (const t of JSON.parse(text).translations || []) out.set(t.id, t.text.trim());
-    return out;
+    return readTranslations(msg);
   };
+}
 
-  await pool(batches, 4, async ([a, b]) => {
+function siteKeyCaller(workerUrl) {
+  const u = new URL("translate", workerUrl.replace(/\/?$/, "/"));
+  return async (payload) => {
+    let r;
+    try {
+      r = await fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    } catch { throw new Error("번역 서버(Worker)에 연결할 수 없습니다."); }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || `Claude 번역 실패 (${r.status})`);
+    return data.translations || [];
+  };
+}
+
+// Asks the Worker whether the site offers Claude translation with its own key.
+export async function siteClaudeAvailable(workerUrl) {
+  if (!workerUrl) return false;
+  try {
+    const r = await fetch(new URL("health", workerUrl.replace(/\/?$/, "/")));
+    return !!(await r.json()).claude;
+  } catch { return false; }
+}
+
+// opts: { apiKey, model } for the visitor's own key, or { workerUrl } for the site's key.
+export async function translateWithClaude(segments, target, source, opts, onProgress) {
+  const call = opts.apiKey ? await ownKeyCaller(opts.apiKey, opts.model) : siteKeyCaller(opts.workerUrl);
+  const batches = chunks(segments.length, 60);
+  let done = 0;
+
+  await pool(batches, opts.apiKey ? 4 : 2, async ([a, b]) => {
     const ctx = [];
     for (let i = Math.max(0, a - 5); i < a; i++) ctx.push({ id: i, text: segments[i].text });
     const result = new Map();
@@ -198,7 +189,7 @@ export async function translateWithClaude(segments, target, source, { apiKey, mo
         context: ctx,
         translate: missing,
       });
-      got.forEach((v, k) => result.set(k, v));
+      for (const t of got) if (t.id >= a && t.id < b) result.set(t.id, t.text);
     }
     for (let i = a; i < b; i++) segments[i].translation = result.get(i) || segments[i].text;
     onProgress?.(++done, batches.length);

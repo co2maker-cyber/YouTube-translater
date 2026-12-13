@@ -8,9 +8,22 @@
  *   -> { video_id, source_lang, translated_to, tracks: [...], segments: [{start, duration, text, translation}] }
  *
  * `tlang` additionally asks YouTube for its own machine translation.
+ *
+ *   POST /translate  { source_language, target_language, context: [{id,text}], translate: [{id,text}] }
+ *   -> { translations: [{id, text}] }
+ *
+ * Claude translation paid by the site owner: works only when the secret
+ * ANTHROPIC_API_KEY is set (`npx wrangler secret put ANTHROPIC_API_KEY`).
+ * The key stays in the Worker; the page never sees it. Limits: only sites in
+ * ALLOWED_ORIGINS, TRANSLATE_LIMITER requests per minute per visitor IP, and
+ * at most MAX_LINES lines per request.
+ *
  * Set ALLOWED_ORIGINS (comma separated) in the Worker settings to restrict
- * which sites may use it; "*" (default) allows any site.
+ * which sites may use it; "*" allows any site.
  */
+
+import Anthropic from "../assets/vendor/anthropic-sdk.js";
+import { claudeParams, readTranslations, MAX_LINES } from "../assets/claude.js";
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const LANG_RE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
@@ -21,10 +34,14 @@ export default {
   async fetch(request, env) {
     const cors = corsHeaders(request, env);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-    if (request.method !== "GET") return json({ error: "GET only" }, 405, cors);
 
     const url = new URL(request.url);
-    if (url.pathname === "/" || url.pathname === "/health") return json({ ok: true }, 200, cors);
+    if (url.pathname === "/translate") {
+      if (request.method !== "POST") return json({ error: "POST only" }, 405, cors);
+      return translate(request, env, cors);
+    }
+    if (request.method !== "GET") return json({ error: "GET only" }, 405, cors);
+    if (url.pathname === "/" || url.pathname === "/health") return json({ ok: true, claude: !!env.ANTHROPIC_API_KEY }, 200, cors);
     if (url.pathname !== "/captions") return json({ error: "not found" }, 404, cors);
 
     const v = url.searchParams.get("v") || "";
@@ -51,6 +68,59 @@ export default {
   },
 };
 
+// ------------------------------------------------------------- Claude with the site's key
+async function translate(request, env, cors) {
+  if (!env.ANTHROPIC_API_KEY) return json({ error: "이 사이트는 Claude 번역을 제공하지 않습니다. 본인 API 키를 '설정'에 입력하세요." }, 503, cors);
+  // Browsers always send Origin on POST; refuse other sites so they can't spend the owner's key.
+  if (!originAllowed(request, env)) return json({ error: "허용되지 않은 사이트입니다." }, 403, cors);
+  if (env.TRANSLATE_LIMITER) {
+    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+    const { success } = await env.TRANSLATE_LIMITER.limit({ key: ip });
+    if (!success) return json({ error: "번역 요청이 너무 많습니다. 1분 뒤 다시 시도하세요." }, 429, cors);
+  }
+
+  let payload;
+  try { payload = validatePayload(await request.json()); }
+  catch (e) { return json({ error: e.message || "요청 형식이 올바르지 않습니다." }, 400, cors); }
+
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
+  try {
+    const msg = await client.beta.messages.stream(claudeParams(env.CLAUDE_MODEL, payload)).finalMessage();
+    const wanted = new Set(payload.translate.map((t) => t.id));
+    return json({ translations: readTranslations(msg).filter((t) => wanted.has(t.id)) }, 200, cors);
+  } catch (e) {
+    // Never echo upstream details: they could describe the owner's account.
+    if (e instanceof Anthropic.RateLimitError) return json({ error: "사이트의 Claude 사용량 한도에 도달했습니다. 잠시 후 다시 시도하세요." }, 429, cors);
+    if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) {
+      return json({ error: "사이트의 Claude 설정에 문제가 있습니다. 사이트 관리자에게 알려 주세요." }, 502, cors);
+    }
+    if (e instanceof Anthropic.APIError) return json({ error: `Claude 번역 서버 오류 (${e.status ?? "연결"}). 잠시 후 다시 시도하세요.` }, 502, cors);
+    return json({ error: e.message || "Claude 번역에 실패했습니다." }, 502, cors);
+  }
+}
+
+function validatePayload(p) {
+  const fail = (m) => { throw new Error(m); };
+  if (!p || typeof p !== "object") fail("요청 형식이 올바르지 않습니다.");
+  const lines = (arr, max, name) => {
+    if (!Array.isArray(arr) || arr.length > max) fail(`${name}은(는) 최대 ${max}줄입니다.`);
+    return arr.map((t) => {
+      if (!t || !Number.isInteger(t.id) || typeof t.text !== "string" || t.text.length > 1000) fail("자막 줄 형식이 올바르지 않습니다.");
+      return { id: t.id, text: t.text };
+    });
+  };
+  const lang = (v) => (typeof v === "string" && v.length <= 40 ? v : fail("언어 형식이 올바르지 않습니다."));
+  const out = {
+    source_language: lang(p.source_language),
+    target_language: lang(p.target_language),
+    context: lines(p.context || [], 10, "context"),
+    translate: lines(p.translate, MAX_LINES, "translate"),
+  };
+  if (!out.translate.length) fail("번역할 줄이 없습니다.");
+  return out;
+}
+
+// ------------------------------------------------------------- captions
 async function getCaptions(videoId, lang, tlang) {
   const tracklist = await fetchTracklist(videoId);
   const tracks = tracklist.captionTracks.map((t) => ({
@@ -143,11 +213,25 @@ function decodeEntities(s) {
   return s;
 }
 
+function allowedOrigins(env) {
+  return (env.ALLOWED_ORIGINS || "*").split(",").map((s) => s.trim());
+}
+
+function originAllowed(request, env) {
+  const allowed = allowedOrigins(env);
+  return allowed.includes("*") || allowed.includes(request.headers.get("Origin") || "");
+}
+
 function corsHeaders(request, env) {
-  const allowed = (env.ALLOWED_ORIGINS || "*").split(",").map((s) => s.trim());
+  const allowed = allowedOrigins(env);
   const origin = request.headers.get("Origin") || "";
   const allow = allowed.includes("*") ? "*" : allowed.includes(origin) ? origin : allowed[0];
-  return { "Access-Control-Allow-Origin": allow, "Access-Control-Allow-Methods": "GET, OPTIONS", Vary: "Origin" };
+  return {
+    "Access-Control-Allow-Origin": allow,
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    Vary: "Origin",
+  };
 }
 
 function json(body, status, headers = {}) {
