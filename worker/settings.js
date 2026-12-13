@@ -1,8 +1,11 @@
 // Tunables for worker/worker.js, kept in their own module because the Workers
 // runtime treats every named export of the main module as an entrypoint.
 
-// YouTube refuses some requests from Cloudflare (429) and lets the next one through.
-export const RETRY = { tries: 3, delayMs: 400 };
+// YouTube refuses some requests from Cloudflare (429, or a "sign in to confirm
+// you're not a bot" answer, 403) and lets the next one through.
+export const RETRY = { tries: 4, delayMs: 400, statuses: [403, 429] };
 
-// Longest video (caption lines, about an hour of speech) the AI translates.
+// Longest video (caption lines) the AI translates. With 60-line batches that is
+// at most 30 Claude calls, well inside the Workers free plan's 50 outgoing
+// requests per visit.
 export const MAX_LINES = 1800;

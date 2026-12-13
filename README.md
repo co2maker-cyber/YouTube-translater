@@ -36,10 +36,10 @@ YouTube 링크를 붙여넣으면 자막을 사람이 말하듯 자연스럽게 
 키가 없으면 AI 번역 없이 기계 번역으로만 동작합니다.
 
 **비용과 제한** (`wrangler.jsonc`에서 바꿀 수 있음)
-- 모델 `CLAUDE_MODEL` = `claude-opus-5-5`, 생각 깊이 `CLAUDE_EFFORT` = `medium`. 대략 10분 영상에 300~500원, 1시간 영상에 2,000~3,000원 정도입니다(어림값, 실제는 말의 양에 따라 다름). `CLAUDE_EFFORT`를 `low`로 낮추면 더 싸고 빠릅니다.
+- 모델 `CLAUDE_MODEL` = `claude-opus-5-5`, 생각 깊이 `CLAUDE_EFFORT` = `medium`. 대략 10분 영상에 300~500원, 1시간 영상에 2,000~3,000원, 2시간이 넘는 영화는 4,000원 안팎입니다(어림값, 실제는 말의 양에 따라 다름). `CLAUDE_EFFORT`를 `low`로 낮추면 더 싸고 빠릅니다.
 - 같은 영상·언어는 30일 동안 저장해 두고 다시 요금을 내지 않습니다.
 - 새 AI 번역은 하루 `DAILY_LIMIT` = 20개, 방문자마다 1분에 5번까지입니다. 한도를 넘으면 기계 번역으로 보여 줍니다.
-- 자막 1,800줄(약 1시간)이 넘는 영상은 AI로 번역하지 않습니다.
+- 자막 1,800줄이 넘는 아주 긴 영상은 AI로 번역하지 않고 기계 번역으로 보여 줍니다.
 
 ## 번역 순서
 
@@ -71,7 +71,7 @@ index.html          화면
 wrangler.jsonc      Cloudflare Worker 설정 (.assetsignore: 올릴 사이트 파일)
 worker/
   worker.js         Cloudflare Worker: 사이트 제공, AI 번역(/api/translate), 자막 중계(/api/captions)
-  claude.js         Claude 번역: 40줄씩, 앞 6줄·뒤 4줄을 문맥으로 함께 보내고 JSON 스키마로 줄마다 받음
+  claude.js         Claude 번역: 60줄씩, 앞 6줄·뒤 4줄을 문맥으로 함께 보내고 JSON 스키마로 줄마다 받음
   settings.js       재시도 횟수, 최대 자막 줄 수
 assets/
   app.js            번역된 영상 목록, 플레이어, 자막 오버레이, 전체화면, 자막 목록

@@ -5,7 +5,7 @@ import { RETRY } from "../../worker/settings.js";
 import { BATCH } from "../../worker/claude.js";
 RETRY.delayMs = 1;
 
-// 90 caption lines in English for "longvideo01", Korean captions for "korean00001".
+// 150 caption lines in English for "longvideo01", Korean captions for "korean00001".
 const lines = (n, word) => [...Array(n)].map((_, i) => `<text start="${i * 2}" dur="2">${word} ${i}</text>`).join("");
 let claudeCalls = [], claudeMode = "ok";
 globalThis.fetch = async (url, init = {}) => {
@@ -19,7 +19,7 @@ globalThis.fetch = async (url, init = {}) => {
       { baseUrl: `https://yt/tt?v=${id}`, languageCode: lang, isTranslatable: true, name: { simpleText: lang } },
     ] } } });
   }
-  if (url.startsWith("https://yt/tt")) return new Response(`<transcript>${url.includes("korean") ? lines(3, "안녕") : lines(90, "hello")}</transcript>`);
+  if (url.startsWith("https://yt/tt")) return new Response(`<transcript>${url.includes("korean") ? lines(3, "안녕") : lines(150, "hello")}</transcript>`);
   if (url.startsWith("https://api.anthropic.com/v1/messages")) {
     const body = JSON.parse(init.body);
     claudeCalls.push(body);
@@ -65,12 +65,12 @@ test("translates naturally with Claude, streams progress, caches in KV", async (
   assert.equal(res.headers.get("Access-Control-Allow-Origin"), "https://co2maker-cyber.github.io");
   const result = events.at(-1).result;
   assert.equal(events.at(-1).type, "result");
-  assert.ok(events.some((e) => e.type === "progress" && e.done === Math.ceil(90 / BATCH)));
+  assert.ok(events.some((e) => e.type === "progress" && e.done === Math.ceil(150 / BATCH)));
   assert.equal(result.engine, "claude");
-  assert.equal(result.segments.length, 90);
+  assert.equal(result.segments.length, 150);
   assert.ok(result.segments.every((s, i) => s.translation === `자연스러운 hello ${i}`), "every line translated, the skipped one re-asked");
   // 3 batches + 1 re-ask for the line skipped in the first reply.
-  assert.equal(claudeCalls.length, Math.ceil(90 / BATCH) + 1);
+  assert.equal(claudeCalls.length, Math.ceil(150 / BATCH) + 1);
   const first = JSON.parse(claudeCalls[0].messages[0].content);
   assert.equal(first.target_language, "Korean");
   assert.equal(first.video_title, "Test video");

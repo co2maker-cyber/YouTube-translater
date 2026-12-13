@@ -147,14 +147,14 @@ function ndjson(objs, headers) {
   });
 }
 
-// YouTube refuses some requests from Cloudflare (429) and lets the next one
-// through, so try a few times before giving up.
+// YouTube refuses some requests from Cloudflare and lets the next one through,
+// so try a few times before giving up (see RETRY in settings.js).
 async function withRetry(fn) {
   for (let attempt = 1; ; attempt++) {
     try {
       return await fn();
     } catch (e) {
-      if (e.status !== 429 || attempt >= RETRY.tries) throw e;
+      if (!RETRY.statuses.includes(e.status) || attempt >= RETRY.tries) throw e;
       await new Promise((r) => setTimeout(r, RETRY.delayMs * attempt));
     }
   }

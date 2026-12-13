@@ -9,7 +9,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { LANGUAGES } from "../assets/engine.js";
 
-export const BATCH = 40;
+export const BATCH = 60;
 const CONTEXT_BEFORE = 6;
 const CONTEXT_AFTER = 4;
 const CONCURRENCY = 4;

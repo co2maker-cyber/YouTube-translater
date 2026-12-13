@@ -59,11 +59,23 @@ test("everything else is the site", async () => {
 });
 
 test("retries when YouTube refuses a request, then gives up", async () => {
-  blockNext = 2;
+  blockNext = RETRY.tries - 1;
   assert.equal((await get("/api/captions?v=dQw4w9WgXcQ&lang=en")).status, 200);
-  blockNext = 3;
+  blockNext = RETRY.tries;
   const r = await get("/api/captions?v=dQw4w9WgXcQ&lang=ja");
   assert.equal(r.status, 429);
   assert.match((await r.json()).error, /차단/);
   blockNext = 0;
+});
+
+test("retries YouTube's bot check (login required) too", async () => {
+  const orig = globalThis.fetch;
+  let refused = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes("/youtubei/v1/player") && refused < 2) { refused++; return Response.json({ playabilityStatus: { status: "LOGIN_REQUIRED" } }); }
+    return orig(url, init);
+  };
+  assert.equal((await get("/api/captions?v=dQw4w9WgXcQ&lang=de")).status, 200);
+  assert.equal(refused, 2);
+  globalThis.fetch = orig;
 });
