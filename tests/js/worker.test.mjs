@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker, { RETRY } from "../../worker/worker.js";
+import worker from "../../worker/worker.js";
+import { RETRY } from "../../worker/settings.js";
 RETRY.delayMs = 1;
 
 const XML = `<transcript><text start="0.5" dur="2">Hello &amp;amp; welcome</text></transcript>`;

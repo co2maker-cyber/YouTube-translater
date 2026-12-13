@@ -4,5 +4,8 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/js/*.test.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0"
   }
 }
