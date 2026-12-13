@@ -2,6 +2,8 @@
 # 자막을 가져와(원문 언어는 자막에서 자동 인식) YouTube 자동번역 또는 Google 번역으로
 # 번역하고 data/에 저장한 뒤 사이트를 다시 빌드합니다. 키나 비밀값은 필요 없습니다.
 name: Translate video
+# 사이트가 번역 중인 영상을 알아볼 수 있게 실행 이름에 링크와 언어를 넣습니다.
+run-name: "번역 ${{ inputs.target }}: ${{ inputs.url }}"
 
 on:
   workflow_dispatch:

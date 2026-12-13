@@ -80,3 +80,21 @@ test("translateWithGoogle returns the detected source language", async () => {
   await translateWithGoogle([{ text: "x" }], "ko", null, "en");
   assert.equal(seen.at(-1), "en");
 });
+
+test("translation queue: finds the run for a video and estimates time", async () => {
+  const { activeRun, lastRun, estimateSeconds, formatDuration, PAGES_SECONDS } = await import("../../assets/engine.js");
+  const runs = [
+    { id: 3, status: "in_progress", display_title: "번역 ko: https://youtu.be/dQw4w9WgXcQ", created_at: "2026-12-13T11:00:00Z" },
+    { id: 2, status: "completed", conclusion: "success", display_title: "번역 ja: dQw4w9WgXcQ", created_at: "2026-12-13T10:00:00Z", run_started_at: "2026-12-13T10:00:05Z", updated_at: "2026-12-13T10:01:00Z" },
+    { id: 1, status: "completed", conclusion: "success", display_title: "번역 ko: other", created_at: "2026-12-13T09:00:00Z", run_started_at: "2026-12-13T09:00:05Z", updated_at: "2026-12-13T09:02:00Z" },
+    { id: 0, status: "completed", conclusion: "failure", display_title: "번역 ko: x", created_at: "2026-12-13T08:00:00Z", run_started_at: "2026-12-13T08:00:05Z", updated_at: "2026-12-13T08:30:00Z" },
+  ];
+  assert.equal(activeRun(runs, "dQw4w9WgXcQ", "ko").id, 3);
+  assert.equal(activeRun(runs, "dQw4w9WgXcQ", "ja"), null);
+  assert.equal(lastRun(runs, "dQw4w9WgXcQ", "ja").id, 2);
+  assert.equal(estimateSeconds(runs), 120 + PAGES_SECONDS); // median of 60s and 120s successful runs
+  assert.equal(estimateSeconds([]), 60 + PAGES_SECONDS);
+  assert.equal(formatDuration(75), "1분 15초");
+  assert.equal(formatDuration(120), "2분");
+  assert.equal(formatDuration(9.6), "10초");
+});

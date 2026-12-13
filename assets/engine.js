@@ -45,6 +45,49 @@ export async function loadLibrary(base = "data/") {
   } catch { return []; }
 }
 
+// ------------------------------------------------------------- translation queue status
+// Recent runs of the "Translate video" workflow, read from the public GitHub API
+// (no token; 60 requests per hour per visitor, so callers poll sparingly).
+export async function translateRuns(repo) {
+  if (!repo) return [];
+  try {
+    const r = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/translate.yml/runs?per_page=20`);
+    return r.ok ? (await r.json()).workflow_runs || [] : [];
+  } catch { return []; }
+}
+
+const ACTIVE = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
+
+// The run translating this video into `target`, if one is queued or running.
+// Runs are named "번역 <target>: <link>" (run-name in translate.yml).
+export function activeRun(runs, videoId, target) {
+  return runs.find((r) => ACTIVE.has(r.status) && (r.display_title || "").includes(videoId)
+    && (r.display_title || "").includes(` ${target}:`)) || null;
+}
+
+export function lastRun(runs, videoId, target) {
+  return runs.find((r) => (r.display_title || "").includes(videoId) && (r.display_title || "").includes(` ${target}:`)) || null;
+}
+
+// Typical seconds from pressing "Run workflow" to the result showing on the
+// site: median of recent successful runs plus about a minute for GitHub Pages.
+export const PAGES_SECONDS = 60;
+export function estimateSeconds(runs) {
+  const took = runs
+    .filter((r) => r.conclusion === "success" && r.run_started_at && r.updated_at)
+    .map((r) => (Date.parse(r.updated_at) - Date.parse(r.created_at || r.run_started_at)) / 1000)
+    .filter((s) => s > 0 && s < 3600)
+    .sort((a, b) => a - b);
+  const median = took.length ? took[Math.floor(took.length / 2)] : 60;
+  return Math.round(median + PAGES_SECONDS);
+}
+
+export function formatDuration(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m ? (s ? `${m}분 ${s}초` : `${m}분`) : `${s}초`;
+}
+
 // ------------------------------------------------------------- subtitle files
 export function parseSubtitles(content) {
   const TS = "(?:(\\d+):)?(\\d{1,2}):(\\d{2})[.,](\\d{1,3})";
