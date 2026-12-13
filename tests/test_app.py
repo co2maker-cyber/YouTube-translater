@@ -144,7 +144,8 @@ def test_api_error_is_reported(monkeypatch, tmp_path):
 def test_index_served():
     with TestClient(main.app) as c:
         assert "YouTube 번역 자막" in c.get("/").text
-        assert c.get("/static/app.js").status_code == 200
+        assert c.get("/assets/app.js").status_code == 200
+        assert c.get("/assets/engine.js").status_code == 200
 
 
 def test_api_translate_file(monkeypatch):
