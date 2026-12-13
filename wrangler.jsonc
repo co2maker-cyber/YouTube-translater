@@ -4,6 +4,8 @@
   "name": "youtube-translater",
   "main": "worker/worker.js",
   "compatibility_date": "2026-12-01",
+  // 대시보드에서 넣은 변수를 GitHub 배포 때 지우지 않습니다 (API 키를 비밀이 아닌 변수로 넣은 경우 대비).
+  "keep_vars": true,
   "assets": {
     // 올리는 파일은 .assetsignore로 사이트 파일만 남깁니다.
     "directory": ".",
