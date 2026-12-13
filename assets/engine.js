@@ -1,7 +1,6 @@
-// Browser-only mode (e.g. GitHub Pages): captions come from the caption relay
-// Worker or an uploaded file; translation runs in the browser.
-
-import { claudeParams, readTranslations } from "./claude.js";
+// Shared by the site (GitHub Pages) and the translation job (GitHub Actions,
+// scripts/translate.mjs). Videos translated by the job are stored in data/;
+// uploaded subtitle files are translated right in the browser.
 
 export const LANGUAGES = {
   ko: "Korean", en: "English", ja: "Japanese", "zh-Hans": "Simplified Chinese",
@@ -29,19 +28,24 @@ export function extractVideoId(input) {
   throw new Error("올바른 YouTube 링크가 아닙니다.");
 }
 
-// ------------------------------------------------------------- captions
-export async function fetchCaptions(workerUrl, videoId, tlang) {
-  if (!workerUrl) throw new Error("자막 중계(Worker) 주소가 설정되지 않았습니다. '설정'에서 입력하거나 자막 파일을 업로드하세요.");
-  const u = new URL("captions", workerUrl.replace(/\/?$/, "/"));
-  u.searchParams.set("v", videoId);
-  if (tlang) u.searchParams.set("tlang", tlang);
-  let r;
-  try { r = await fetch(u); } catch { throw new Error("자막 중계 서버에 연결할 수 없습니다. 주소를 확인하세요."); }
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || `자막을 가져오지 못했습니다 (${r.status})`);
-  return data;
+// ------------------------------------------------------------- stored translations (data/)
+// Results written by the "Translate video" workflow. Returns null if this
+// video hasn't been translated into `target` yet.
+export async function loadStored(videoId, target, base = "data/") {
+  const r = await fetch(`${base}${videoId}.${target}.json`, { cache: "no-cache" });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`저장된 번역을 불러오지 못했습니다 (${r.status})`);
+  return r.json();
 }
 
+export async function loadLibrary(base = "data/") {
+  try {
+    const r = await fetch(`${base}index.json`, { cache: "no-cache" });
+    return r.ok ? await r.json() : [];
+  } catch { return []; }
+}
+
+// ------------------------------------------------------------- subtitle files
 export function parseSubtitles(content) {
   const TS = "(?:(\\d+):)?(\\d{1,2}):(\\d{2})[.,](\\d{1,3})";
   const cue = new RegExp(`${TS}\\s*-->\\s*${TS}`);
@@ -70,12 +74,6 @@ async function pool(items, limit, fn) {
   await Promise.all(workers);
 }
 
-function chunks(n, size) {
-  const out = [];
-  for (let i = 0; i < n; i += size) out.push([i, Math.min(n, i + size)]);
-  return out;
-}
-
 // ------------------------------------------------------------- Google (free, unofficial endpoint)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const GOOGLE_RETRY = { tries: 4, baseMs: 1500 };
@@ -90,7 +88,8 @@ async function googleTranslate(text, target, source = "auto") {
     try { r = await fetch(u); } catch { r = null; }
     if (r?.ok) {
       const data = await r.json();
-      return (data[0] || []).map((p) => p[0]).join("");
+      // data[2] is the language Google detected when source is "auto".
+      return { text: (data[0] || []).map((p) => p[0]).join(""), lang: data[2] || null };
     }
     const retryable = !r || r.status === 429 || r.status >= 500;
     if (!retryable || attempt + 1 >= GOOGLE_RETRY.tries) {
@@ -100,8 +99,12 @@ async function googleTranslate(text, target, source = "auto") {
   }
 }
 
-export async function translateWithGoogle(segments, target, onProgress) {
+// Translates every segment in place and returns the source language Google
+// detected most often (e.g. "en"), so callers don't need to know it up front.
+export async function translateWithGoogle(segments, target, onProgress, source = "auto") {
   const tl = target === "zh-Hans" ? "zh-CN" : target === "zh-Hant" ? "zh-TW" : target;
+  const seen = new Map();
+  const note = (lang) => lang && seen.set(lang, (seen.get(lang) || 0) + 1);
   // Group lines into requests of ~1500 chars, one line per row.
   const groups = [];
   let cur = [], len = 0;
@@ -113,99 +116,12 @@ export async function translateWithGoogle(segments, target, onProgress) {
   let done = 0;
   await pool(groups, 2, async (idx) => {
     const joined = idx.map((i) => segments[i].text.replace(/\n/g, " ")).join("\n");
-    const lines = (await googleTranslate(joined, tl)).split("\n");
+    const res = await googleTranslate(joined, tl, source);
+    note(res.lang);
+    const lines = res.text.split("\n");
     if (lines.length === idx.length) idx.forEach((i, k) => { segments[i].translation = lines[k].trim(); });
-    else for (const i of idx) segments[i].translation = (await googleTranslate(segments[i].text, tl)).trim();
+    else for (const i of idx) segments[i].translation = (await googleTranslate(segments[i].text, tl, source)).text.trim();
     onProgress?.(++done, groups.length);
   });
+  return [...seen].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
 }
-
-// ------------------------------------------------------------- Claude
-// Two ways to reach Claude: the visitor's own API key (straight from this
-// browser to api.anthropic.com), or the site owner's key kept as a secret in
-// the caption relay Worker (POST /translate). The key never reaches the page
-// in the second case.
-
-// Pinned copy kept in the repo (not a CDN), since this code handles the API key.
-const SDK_URL = "./vendor/anthropic-sdk.js";
-
-async function ownKeyCaller(apiKey, model) {
-  const { default: Anthropic } = await import(SDK_URL);
-  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
-  return async (payload) => {
-    let msg;
-    try {
-      msg = await client.beta.messages.stream(claudeParams(model, payload)).finalMessage();
-    } catch (e) {
-      if (e instanceof Anthropic.AuthenticationError) throw new Error("Claude API 키가 올바르지 않습니다.");
-      if (e instanceof Anthropic.RateLimitError) throw new Error("Claude API 사용량 한도에 도달했습니다. 잠시 후 다시 시도하세요.");
-      if (e instanceof Anthropic.APIConnectionError) throw new Error("Claude API에 연결할 수 없습니다.");
-      if (e instanceof Anthropic.APIError) throw new Error(`Claude API 오류 (${e.status}): ${e.message}`);
-      throw e;
-    }
-    return readTranslations(msg);
-  };
-}
-
-function siteKeyCaller(workerUrl) {
-  const u = new URL("translate", workerUrl.replace(/\/?$/, "/"));
-  return async (payload) => {
-    let r;
-    try {
-      r = await fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-    } catch { throw new Error("번역 서버(Worker)에 연결할 수 없습니다."); }
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || `Claude 번역 실패 (${r.status})`);
-    return data.translations || [];
-  };
-}
-
-// Asks the Worker whether the site offers Claude translation with its own key.
-export async function siteClaudeAvailable(workerUrl) {
-  if (!workerUrl) return false;
-  try {
-    const r = await fetch(new URL("health", workerUrl.replace(/\/?$/, "/")));
-    return !!(await r.json()).claude;
-  } catch { return false; }
-}
-
-// opts: { apiKey, model } for the visitor's own key, or { workerUrl } for the site's key.
-export async function translateWithClaude(segments, target, source, opts, onProgress) {
-  const call = opts.apiKey ? await ownKeyCaller(opts.apiKey, opts.model) : siteKeyCaller(opts.workerUrl);
-  const batches = chunks(segments.length, 60);
-  let done = 0;
-
-  await pool(batches, opts.apiKey ? 4 : 2, async ([a, b]) => {
-    const ctx = [];
-    for (let i = Math.max(0, a - 5); i < a; i++) ctx.push({ id: i, text: segments[i].text });
-    const result = new Map();
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const missing = [];
-      for (let i = a; i < b; i++) if (!result.has(i)) missing.push({ id: i, text: segments[i].text });
-      if (!missing.length) break;
-      const got = await call({
-        source_language: source ? LANGUAGES[source] || source : "auto-detect",
-        target_language: LANGUAGES[target] || target,
-        context: ctx,
-        translate: missing,
-      });
-      for (const t of got) if (t.id >= a && t.id < b) result.set(t.id, t.text);
-    }
-    for (let i = a; i < b; i++) segments[i].translation = result.get(i) || segments[i].text;
-    onProgress?.(++done, batches.length);
-  });
-}
-
-// ------------------------------------------------------------- local cache
-export const cache = {
-  key: (...p) => "ytt:" + p.join("|"),
-  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
-  set(k, v) {
-    try { localStorage.setItem(k, JSON.stringify(v)); }
-    catch {
-      // Storage full: drop old entries and try once more.
-      Object.keys(localStorage).filter((x) => x.startsWith("ytt:")).forEach((x) => localStorage.removeItem(x));
-      try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* give up */ }
-    }
-  },
-};

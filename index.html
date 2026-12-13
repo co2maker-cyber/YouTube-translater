@@ -11,15 +11,19 @@
 <body>
   <header class="top">
     <h1>YouTube 번역 자막</h1>
-    <p class="sub">링크를 붙여넣으면 자막을 번역해서 영상 위에 띄워 드립니다.</p>
+    <p class="sub">번역해 둔 YouTube 영상을 자막과 함께 봅니다. 아래 목록에서 고르거나 링크를 붙여넣으세요.</p>
   </header>
 
   <form id="form" class="controls">
     <input id="url" type="text" inputmode="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" required>
     <select id="target" title="번역할 언어"></select>
-    <select id="engine" title="번역 엔진"></select>
-    <button id="go" type="submit">번역하기</button>
+    <button id="go" type="submit">보기</button>
   </form>
+
+  <section id="library" class="library" hidden>
+    <h2>번역된 영상</h2>
+    <ul id="library-list"></ul>
+  </section>
 
   <div class="panels">
     <details class="advanced">
@@ -28,22 +32,7 @@
         <input id="file" type="file" accept=".srt,.vtt,text/vtt">
         <button id="upload" type="button">파일로 번역</button>
       </div>
-      <p class="hint">SRT 또는 VTT 파일을 올리면 위에 입력한 영상과 함께 재생됩니다.</p>
-    </details>
-
-    <details id="settings" class="advanced" hidden>
-      <summary>설정</summary>
-      <label class="field">자막 중계(Worker) 주소
-        <input id="worker-url" type="url" placeholder="https://yt-caption-relay.xxx.workers.dev">
-      </label>
-      <label class="field">Claude API 키 <small>(선택. 비워 두면 사이트가 Claude 번역을 제공할 때 그것을 씁니다. 이 브라우저에만 저장)</small>
-        <input id="api-key" type="password" placeholder="sk-ant-..." autocomplete="off">
-      </label>
-      <label class="field">Claude 모델
-        <input id="model" type="text" placeholder="claude-opus-5-5">
-      </label>
-      <div class="row"><button id="save-settings" type="button">저장</button><span id="saved" class="hint"></span></div>
-      <p class="hint">API 키는 이 브라우저의 저장소에만 보관되고 api.anthropic.com으로만 전송됩니다. 공용 PC에서는 입력하지 마세요.</p>
+      <p class="hint">SRT 또는 VTT 파일을 올리면 원문 언어를 자동으로 알아내 Google 번역으로 번역하고, 위에 입력한 영상과 함께 재생합니다.</p>
     </details>
   </div>
 
