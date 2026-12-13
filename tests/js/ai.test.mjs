@@ -122,3 +122,72 @@ test("Claude errors come back as a stream error event", async () => {
   assert.equal(env.TRANSLATIONS.store.get(`day:${new Date().toISOString().slice(0, 10)}`), "0", "failure gives the quota back");
   claudeMode = "ok";
 });
+
+// ------------------------------------------------------------- /api/listen
+import { encodeWav, bytesToBase64 } from "../../assets/listen.js";
+const wavB64 = (sec) => bytesToBase64(encodeWav(new Float32Array(Math.round(sec * 16000))));
+
+async function listenCall(env, body) {
+  const res = await worker.fetch(new Request("https://w.dev/api/listen", {
+    method: "POST", headers: { "Content-Type": "application/json", Origin: "https://co2maker-cyber.github.io" }, body: JSON.stringify(body),
+  }), env, { waitUntil() {} });
+  return { res, data: await res.json() };
+}
+
+function aiEnv(extra = {}) {
+  const runs = [];
+  const env = makeEnv({
+    AI: {
+      async run(model, input) {
+        runs.push({ model, input });
+        return {
+          transcription_info: { language: "en" },
+          segments: [
+            { start: 0.5, end: 2.0, text: " so here we are ", no_speech_prob: 0.1 },
+            { start: 2.0, end: 3.0, text: "Thanks for watching!", no_speech_prob: 0.9 }, // music, made-up text
+            { start: 3.0, end: 5.5, text: "in front of the elephants", no_speech_prob: 0.05 },
+          ],
+        };
+      },
+    },
+    ...extra,
+  });
+  return { env, runs };
+}
+
+test("listen: Whisper words become timed lines, translated with Claude using earlier lines", async () => {
+  claudeCalls = []; claudeMode = "ok";
+  const { env, runs } = aiEnv();
+  const { res, data } = await listenCall(env, { v: "dQw4w9WgXcQ", target: "ko", offset: 100, audio: wavB64(6), context: ["earlier line"] });
+  assert.equal(res.status, 200);
+  assert.equal(runs[0].model, "@cf/openai/whisper-large-v3-turbo");
+  assert.equal(runs[0].input.vad_filter, true);
+  assert.equal(runs[0].input.initial_prompt, "earlier line");
+  assert.equal(data.language, "en");
+  assert.equal(data.engine, "claude");
+  assert.deepEqual(data.segments.map((s) => [s.start, s.text]), [[100.5, "so here we are"], [103, "in front of the elephants"]]);
+  assert.equal(data.segments[0].translation, "자연스러운 so here we are");
+  const payload = JSON.parse(claudeCalls[0].messages[0].content);
+  assert.deepEqual(payload.context_before, [{ id: -1, text: "earlier line" }]);
+  assert.equal(claudeCalls[0].output_config.effort, "low");
+  assert.equal(env.TRANSLATIONS.store.get(`audio:${new Date().toISOString().slice(0, 10)}`), "6");
+});
+
+test("listen: without the AI key the site translates; checks input and limits", async () => {
+  const { env } = aiEnv({ ANTHROPIC_API_KEY: "" });
+  const ok = await listenCall(env, { target: "ko", offset: 0, audio: wavB64(3) });
+  assert.equal(ok.data.engine, null);
+  assert.equal(ok.data.segments[0].translation, "");
+
+  assert.equal((await listenCall(env, { target: "ko", audio: bytesToBase64(new Uint8Array([1, 2, 3])) })).res.status, 400);
+  assert.equal((await listenCall(env, { target: "ko", audio: wavB64(120) })).res.status, 413);
+  assert.equal((await listenCall(env, { target: "xx", audio: wavB64(3) })).res.status, 400);
+
+  env.TRANSLATIONS.store.set(`audio:${new Date().toISOString().slice(0, 10)}`, String(180 * 60));
+  const daily = await listenCall(env, { target: "ko", audio: wavB64(3) });
+  assert.equal(daily.res.status, 429);
+  assert.equal(daily.data.code, "daily");
+
+  const noAI = await listenCall(makeEnv(), { target: "ko", audio: wavB64(3) });
+  assert.equal(noAI.data.code, "no_ai");
+});

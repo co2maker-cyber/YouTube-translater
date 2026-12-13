@@ -63,7 +63,8 @@ export function makeClient(env) {
 
 // Fills segments[i].translation in place.
 export async function translateWithClaude(client, segments, target, source, opts = {}, onProgress) {
-  const { model = "claude-opus-5-5", effort = "medium", title = null } = opts;
+  // before: earlier lines (e.g. from the previous audio chunk) given as read-only context.
+  const { model = "claude-opus-5-5", effort = "medium", title = null, before = [] } = opts;
   const batches = [];
   for (let i = 0; i < segments.length; i += BATCH) batches.push([i, Math.min(segments.length, i + BATCH)]);
   let next = 0, done = 0;
@@ -74,7 +75,10 @@ export async function translateWithClaude(client, segments, target, source, opts
     video_title: title || undefined,
     source_language: source ? LANGUAGES[source] || source : "auto-detect",
     target_language: LANGUAGES[target] || target,
-    context_before: range(a - CONTEXT_BEFORE, a),
+    context_before: [
+      ...before.slice(-Math.max(0, CONTEXT_BEFORE - a)).map((text, k, arr) => ({ id: -(arr.length - k), text })),
+      ...range(a - CONTEXT_BEFORE, a),
+    ],
     translate: lines,
     context_after: range(b, b + CONTEXT_AFTER),
   });

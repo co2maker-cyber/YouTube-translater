@@ -7,6 +7,12 @@
 //   secret. Results are kept in KV so each video is paid for once; new
 //   translations are limited per visitor (LIMITER) and per day (DAILY_LIMIT).
 //
+//   POST /api/listen  {v, target, offset, audio: base64 WAV (16 kHz mono), context: [earlier lines], lang}
+//   -> {language, segments: [{start, duration, text, translation}], engine}
+//   Speech recognition (Workers AI Whisper) of one audio chunk from the video,
+//   translated with Claude when the AI key is set. Used for live listening
+//   (tab audio while the video plays) and for uploaded audio/video files.
+//
 //   GET /api/captions?v=VIDEO_ID[&lang=en][&tlang=ko]
 //   -> { video_id, source_lang, translated_to, tracks, segments: [{start, duration, text, translation}] }
 //
@@ -17,7 +23,7 @@
 import { getCaptions } from "../scripts/youtube.mjs";
 import { LANGUAGES } from "../assets/engine.js";
 import { ClaudeError, makeClient, translateWithClaude } from "./claude.js";
-import { MAX_LINES, RETRY } from "./settings.js";
+import { MAX_CHUNK_SECONDS, MAX_LINES, RETRY, WHISPER_MODEL } from "./settings.js";
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const LANG_RE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
@@ -27,6 +33,7 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/api/health") return json({ ok: true }, 200, cors(request, env));
     if (url.pathname === "/api/translate") return handleTranslate(request, env, ctx, url);
+    if (url.pathname === "/api/listen") return handleListen(request, env);
     if (url.pathname !== "/api/captions") {
       // Anything else is the site itself.
       return env.ASSETS ? env.ASSETS.fetch(request) : new Response("Not found", { status: 404 });
@@ -132,6 +139,106 @@ async function handleTranslate(request, env, ctx, url) {
   })();
   ctx?.waitUntil?.(work);
   return new Response(readable, { headers: { ...headers, "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+// ------------------------------------------------------------- speech recognition
+function wavSeconds(bytes) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (o) => String.fromCharCode(...bytes.subarray(o, o + 4));
+  if (bytes.length < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
+  // Walk the chunks for "fmt " and "data".
+  let o = 12, rate = 0, channels = 0, bits = 0, dataLen = 0;
+  while (o + 8 <= bytes.length) {
+    const id = tag(o), len = dv.getUint32(o + 4, true);
+    if (id === "fmt ") { channels = dv.getUint16(o + 10, true); rate = dv.getUint32(o + 12, true); bits = dv.getUint16(o + 22, true); }
+    if (id === "data") { dataLen = Math.min(len, bytes.length - o - 8); break; }
+    o += 8 + len + (len % 2);
+  }
+  if (!rate || !channels || !bits) return null;
+  return dataLen / (rate * channels * (bits / 8));
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function handleListen(request, env) {
+  const headers = cors(request, env);
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { ...headers, "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Allow-Methods": "POST, OPTIONS" } });
+  if (request.method !== "POST") return json({ error: "POST만 지원합니다." }, 405, headers);
+  if (!env.AI) return json({ error: "이 사이트에는 음성 인식이 설정되어 있지 않습니다.", code: "no_ai" }, 503, headers);
+  if (Number(request.headers.get("Content-Length") || 0) > 4_500_000) return json({ error: "오디오 조각이 너무 큽니다." }, 413, headers);
+
+  let body;
+  try { body = await request.json(); } catch { return json({ error: "요청을 해석하지 못했습니다." }, 400, headers); }
+  const { v = "", target = "", offset = 0, audio = "", context = [], lang = "" } = body || {};
+  if (v && !ID_RE.test(v)) return json({ error: "올바른 영상 ID가 아닙니다." }, 400, headers);
+  if (!LANGUAGES[target]) return json({ error: "지원하지 않는 언어입니다." }, 400, headers);
+  if (lang && !LANG_RE.test(lang)) return json({ error: "올바른 언어 코드가 아닙니다." }, 400, headers);
+  if (typeof audio !== "string" || !audio) return json({ error: "오디오가 없습니다." }, 400, headers);
+  let bytes;
+  try { bytes = base64ToBytes(audio); } catch { return json({ error: "오디오를 해석하지 못했습니다." }, 400, headers); }
+  const seconds = wavSeconds(bytes);
+  if (seconds == null) return json({ error: "16kHz WAV 오디오만 받습니다." }, 400, headers);
+  if (seconds > MAX_CHUNK_SECONDS + 1) return json({ error: `오디오 조각은 ${MAX_CHUNK_SECONDS}초까지입니다.` }, 413, headers);
+
+  if (env.LISTEN_LIMITER) {
+    const { success } = await env.LISTEN_LIMITER.limit({ key: request.headers.get("CF-Connecting-IP") || "unknown" });
+    if (!success) return json({ error: "음성 인식 요청이 너무 잦습니다. 잠시 후 다시 시도하세요.", code: "rate" }, 429, headers);
+  }
+  // Daily cap in audio minutes (Workers AI free allowance is roughly 200 minutes a day).
+  const kv = env.TRANSLATIONS;
+  const dayKey = `audio:${new Date().toISOString().slice(0, 10)}`;
+  const limitMin = Number(env.DAILY_AUDIO_MINUTES || 180);
+  const usedSec = kv ? Number((await kv.get(dayKey)) || 0) : 0;
+  if (kv && usedSec / 60 >= limitMin) {
+    return json({ error: `오늘 음성 인식 한도(${limitMin}분)를 다 썼습니다. 내일 다시 시도하세요.`, code: "daily" }, 429, headers);
+  }
+  if (kv) await kv.put(dayKey, String(Math.round(usedSec + seconds)), { expirationTtl: 2 * DAY });
+
+  const before = (Array.isArray(context) ? context : []).slice(-6).map((t) => String(t).slice(0, 300));
+  let asr;
+  try {
+    asr = await env.AI.run(WHISPER_MODEL, {
+      audio,
+      vad_filter: true, // skip music and silence, which Whisper would otherwise fill with made-up text
+      condition_on_previous_text: false,
+      ...(lang ? { language: base(lang) } : {}),
+      ...(before.length ? { initial_prompt: before.join(" ").slice(-500) } : {}),
+    });
+  } catch (e) {
+    return json({ error: `음성 인식에 실패했습니다: ${e.message || e}`, code: "asr" }, 502, headers);
+  }
+  const language = asr?.transcription_info?.language || lang || null;
+  const segments = (asr?.segments || [])
+    .filter((s) => (s.text || "").trim() && !(s.no_speech_prob > 0.6))
+    .map((s) => ({
+      start: Math.round((Number(offset) + s.start) * 100) / 100,
+      duration: Math.max(0.3, Math.round((s.end - s.start) * 100) / 100),
+      text: s.text.trim(),
+      translation: "",
+    }));
+
+  let engine = "none";
+  if (segments.length && base(language) !== base(target)) {
+    if (env.ANTHROPIC_API_KEY) {
+      try {
+        await translateWithClaude(makeClient(env), segments, target, language,
+          { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: env.LISTEN_EFFORT || "low", before });
+        engine = "claude";
+      } catch (e) {
+        return json({ language, segments, engine: null, error: e.message, code: "translate" }, 200, headers);
+      }
+    } else {
+      engine = null; // the site translates with Google instead
+    }
+  } else {
+    for (const s of segments) s.translation = s.text;
+  }
+  return json({ language, segments, engine }, 200, headers);
 }
 
 async function videoTitle(videoId) {
