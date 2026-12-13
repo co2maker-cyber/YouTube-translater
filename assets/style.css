@@ -104,3 +104,9 @@ body.no-scroll { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .status::before, .status.indeterminate #bar-fill { animation-duration: 3s; }
 }
+
+/* ---------- live listening */
+.listen-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.listen-bar .hint { margin: 0; }
+#listen.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.advanced .row + .hint + .row { margin-top: 14px; }

@@ -4,13 +4,32 @@
   "name": "youtube-translater",
   "main": "worker/worker.js",
   "compatibility_date": "2026-12-01",
+  // 대시보드에서 넣은 변수를 GitHub 배포 때 지우지 않습니다 (API 키를 비밀이 아닌 변수로 넣은 경우 대비).
+  "keep_vars": true,
   "assets": {
     // 올리는 파일은 .assetsignore로 사이트 파일만 남깁니다.
     "directory": ".",
     "binding": "ASSETS"
   },
+  // AI 번역 결과 저장소 (같은 영상은 한 번만 요금이 나감). 첫 배포 때 Cloudflare가 자동으로 만듭니다.
+  "kv_namespaces": [{ "binding": "TRANSLATIONS" }],
+  // 새 AI 번역 요청은 방문자(IP)마다 1분에 5번까지, 음성 인식 조각은 1분에 20번까지.
+  "ratelimits": [
+    { "name": "LIMITER", "namespace_id": "1001", "simple": { "limit": 5, "period": 60 } },
+    { "name": "LISTEN_LIMITER", "namespace_id": "1002", "simple": { "limit": 20, "period": 60 } }
+  ],
+  // 음성 인식 (Workers AI Whisper). 무료 사용량은 하루 약 200분.
+  "ai": { "binding": "AI" },
   "vars": {
     // 자막 중계를 쓸 수 있는 다른 사이트 (쉼표로 구분). 같은 주소의 사이트는 항상 쓸 수 있습니다.
-    "ALLOWED_ORIGINS": "https://co2maker-cyber.github.io"
+    "ALLOWED_ORIGINS": "https://co2maker-cyber.github.io",
+    // AI 번역 설정. API 키는 여기 넣지 말고 Cloudflare의 비밀값 ANTHROPIC_API_KEY로 넣습니다.
+    "CLAUDE_MODEL": "claude-opus-5-5",
+    "CLAUDE_EFFORT": "medium",
+    // 하루에 새로 AI 번역할 수 있는 영상 수 (저장된 번역 다시 보기는 세지 않음).
+    "DAILY_LIMIT": "20",
+    // 하루 음성 인식 한도(분). 실시간 듣기 번역은 생각 깊이를 낮춰 빨리 번역합니다.
+    "DAILY_AUDIO_MINUTES": "180",
+    "LISTEN_EFFORT": "low"
   }
 }

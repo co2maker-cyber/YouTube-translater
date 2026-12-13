@@ -236,3 +236,39 @@ export async function translateVideoWith(getCaptions, input, target, engine = "a
   }
   return { video_id: videoId, source_lang: source, target_lang: target, engine: used, segments };
 }
+
+// ------------------------------------------------------------- AI translation (Cloudflare Worker + Claude)
+// Reads the Worker's NDJSON stream; onEvent gets {type:"status"|"progress", ...}.
+// Resolves with the result; rejects with .code ("no_key", "rate", "daily", ...)
+// or .relayDown when the Worker can't be reached.
+export async function translateWithAI(relayBase, videoId, target, onEvent) {
+  const u = new URL("api/translate", relayBase);
+  u.search = new URLSearchParams({ v: videoId, target });
+  let r;
+  try { r = await fetch(u); } catch { throw Object.assign(new Error("번역 서버(Cloudflare)에 연결할 수 없습니다."), { relayDown: true }); }
+  const type = r.headers.get("content-type") || "";
+  if (!type.includes("ndjson")) {
+    const data = type.includes("json") ? await r.json().catch(() => null) : null;
+    if (!data) throw Object.assign(new Error(`번역 서버가 응답하지 않습니다 (${r.status}).`), { relayDown: true });
+    throw Object.assign(new Error(data.error || `AI 번역 실패 (${r.status})`), { code: data.code, status: r.status });
+  }
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    buf += dec.decode(value || new Uint8Array(), { stream: !done });
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const lineText = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!lineText) continue;
+      const ev = JSON.parse(lineText);
+      if (ev.type === "result") return ev.result;
+      if (ev.type === "error") throw Object.assign(new Error(ev.error), { code: ev.code, status: ev.status });
+      onEvent?.(ev);
+    }
+    if (done) break;
+  }
+  throw Object.assign(new Error("번역 서버와의 연결이 끊겼습니다. 다시 시도하세요."), { code: "cut" });
+}

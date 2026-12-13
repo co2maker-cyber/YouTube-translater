@@ -1,9 +1,11 @@
 import * as engine from "./engine.js";
+import * as listen from "./listen.js";
 
 const $ = (id) => document.getElementById(id);
 const CFG = window.APP_CONFIG || {};
 const state = {
   job: 0, player: null, ready: false, segments: [], current: -1, offset: 0, videoId: null, result: null,
+  live: null, liveLast: null, // live listening (tab audio) and the line it heard last
 };
 
 init();
@@ -103,6 +105,96 @@ async function waitForTranslation(videoId, target, job) {
   throw new Error("취소됨");
 }
 
+// ------------------------------------------------------------- listening to the audio
+const listenKey = (videoId, target) => `ytt:listen:${videoId}.${target}`;
+
+// Adds newly heard lines, replacing older lines for the same moments.
+function mergeHeard(result, heard) {
+  if (!heard.segments.length) return result;
+  const from = heard.segments[0].start - 0.5;
+  const last = heard.segments.at(-1);
+  const to = last.start + last.duration + 0.5;
+  const kept = result.segments.filter((s) => s.start < from || s.start > to);
+  return {
+    ...result,
+    source_lang: result.source_lang || heard.language || null,
+    engine: heard.engine && heard.engine !== "none" ? heard.engine : result.engine,
+    notice: heard.notice || result.notice || "",
+    segments: [...kept, ...heard.segments].sort((a, b) => a.start - b.start),
+  };
+}
+
+async function startLive() {
+  hideError();
+  if (!state.videoId || !state.player || !state.ready) return showError("먼저 위에 YouTube 링크를 넣고 '번역해서 보기'를 눌러 영상을 띄워 주세요.");
+  if (!listen.liveSupported()) return showError("실시간 소리 번역은 PC의 크롬이나 엣지에서만 됩니다. 휴대폰에서는 '파일로 번역'에서 오디오·영상 파일을 올려 주세요.");
+  const relay = relayBase();
+  if (!relay) return showError("음성 인식 서버(Cloudflare) 주소가 설정되어 있지 않습니다.");
+  const videoId = state.videoId, target = $("target").value;
+  const key = listenKey(videoId, target);
+  let result = readCache(key) || { video_id: videoId, source_lang: null, target_lang: target, engine: "none", segments: [], from: "audio" };
+  // From now on the subtitles come from what is heard.
+  showResult(result);
+  const live = new listen.LiveListener({
+    relayBase: relay, v: videoId, target,
+    videoTime: () => state.player.getCurrentTime(),
+    isPlaying: () => state.player.getPlayerState?.() === 1,
+    onStatus: (msg) => { $("listen-status").textContent = msg; },
+    onResult: (heard) => {
+      if (state.live !== live) return;
+      result = mergeHeard(result, heard);
+      writeCache(key, result);
+      showResult(result);
+      if (heard.segments.length) state.liveLast = { seg: heard.segments.at(-1), at: performance.now() };
+      $("listen-status").textContent = `듣는 중… 지금까지 ${result.segments.length}줄${heard.notice ? ` · ⚠ ${heard.notice}` : ""}`;
+    },
+    onEnd: (err) => {
+      if (state.live === live) state.live = null;
+      $("listen").classList.remove("on");
+      $("listen").textContent = "🎧 소리 듣고 번역 (실시간)";
+      $("listen-status").textContent = err ? `멈췄습니다: ${err.message}` : `멈췄습니다. 들은 ${result.segments.length}줄은 저장되어 다음에 바로 나옵니다.`;
+    },
+  });
+  try {
+    await live.start();
+  } catch (e) {
+    return showError(e.message);
+  }
+  state.live = live;
+  state.liveLast = null;
+  $("listen").classList.add("on");
+  $("listen").textContent = "■ 듣기 멈춤";
+  if (state.player.getPlayerState?.() !== 1) state.player.playVideo();
+}
+
+async function startMediaFile() {
+  hideError();
+  const f = $("media").files[0];
+  if (!f) return showError("오디오나 영상 파일을 선택하세요.");
+  const url = $("url").value.trim();
+  if (!url) return showError("파일과 같은 영상의 YouTube 링크를 위에 넣어 주세요. 그 영상 위에 자막을 띄웁니다.");
+  const relay = relayBase();
+  if (!relay) return showError("음성 인식 서버(Cloudflare) 주소가 설정되어 있지 않습니다.");
+  state.live?.stop();
+  const job = ++state.job;
+  const target = $("target").value;
+  try {
+    const videoId = engine.extractVideoId(url);
+    loadVideo(videoId);
+    setBusy(true, "파일의 소리를 읽는 중…");
+    const result = await listen.transcribeFile(relay, f, { v: videoId, target },
+      (d, t) => { if (job === state.job) setBusy(true, `소리를 알아듣고 번역하는 중… (${d}/${t})`, d / t); });
+    if (job !== state.job) return;
+    writeCache(listenKey(videoId, target), result);
+    showResult(result);
+    history.replaceState(null, "", `?v=${videoId}&lang=${target}`);
+  } catch (e) {
+    if (job === state.job) showError(e.message || String(e));
+  } finally {
+    if (job === state.job) setBusy(false);
+  }
+}
+
 // Where the Cloudflare caption relay lives: the same site when it is served by the
 // Worker (*.workers.dev), otherwise (GitHub Pages) the address in config.js.
 function relayBase() {
@@ -129,6 +221,8 @@ function koName(code) {
 
 $("form").addEventListener("submit", (e) => { e.preventDefault(); start(); });
 $("upload").addEventListener("click", () => start(true));
+$("upload-media").addEventListener("click", startMediaFile);
+$("listen").addEventListener("click", () => (state.live ? state.live.stop() : startLive()));
 $("mode").addEventListener("change", () => setMode($("mode").value));
 $("fs-mode").addEventListener("change", () => setMode($("fs-mode").value));
 $("size").addEventListener("input", () => setSize(+$("size").value));
@@ -147,6 +241,7 @@ async function start(useFile = false) {
   const target = $("target").value;
   localStorage.setItem("target", target);
 
+  state.live?.stop();
   setBusy(true, useFile ? "자막 파일을 읽는 중…" : "번역 영상을 찾는 중…");
   const job = ++state.job; // a newer press cancels an older wait
   try {
@@ -165,30 +260,56 @@ async function start(useFile = false) {
 async function runBrowser(url, target, useFile, job) {
   const videoId = engine.extractVideoId(url);
   if (!useFile) {
-    // 1) translated earlier by the Actions queue, 2) translated earlier in this browser,
-    // 3) translate now through the Cloudflare caption relay, 4) wait for the Actions queue.
-    const stored = await engine.loadStored(videoId, target);
-    if (stored) { loadVideo(videoId); return stored; }
-    const ckey = `ytt:${videoId}.${target}`;
-    const cached = readCache(ckey);
-    if (cached) { loadVideo(videoId); return cached; }
+    // 1) AI translation saved in this browser, 2) natural AI translation (Claude) through
+    // the Cloudflare Worker, and only if that isn't available: 3) machine translation
+    // saved by the Actions queue, 4) live machine translation, 5) the Actions queue.
+    const aiKey = `ytt:ai:${videoId}.${target}`;
+    const cachedAI = readCache(aiKey);
+    if (cachedAI) { loadVideo(videoId); return cachedAI; }
+    const cachedAudio = readCache(listenKey(videoId, target));
+    if (cachedAudio?.segments?.length) { loadVideo(videoId); return cachedAudio; }
     const relay = relayBase();
+    let notice = "";
     if (relay) {
       loadVideo(videoId); // watch while translating
+      try {
+        const result = await engine.translateWithAI(relay, videoId, target, (ev) => {
+          if (job !== state.job) return;
+          if (ev.type === "status") setBusy(true, ev.message);
+          if (ev.type === "progress") setBusy(true, `AI가 자연스럽게 번역하는 중… (${ev.done}/${ev.total})`, 0.05 + 0.95 * ev.done / ev.total);
+        });
+        writeCache(aiKey, result);
+        return result;
+      } catch (e) {
+        // No AI on this site (no key) or the Worker is down: quietly use machine translation.
+        notice = e.relayDown || e.code === "no_key" ? "" : `AI 번역을 하지 못해 기계 번역으로 보여 드립니다: ${e.message}`;
+        // A YouTube block or a video without captions won't change with another translator.
+        if (e.code === "captions") {
+          throw Object.assign(new Error(`${e.message} 잠시 뒤 다시 누르거나, 자막이 없는 영상이면 영상 아래 '🎧 소리 듣고 번역'을 눌러 소리로 번역할 수 있습니다.`),
+            { link: actionsUrl(), linkText: " Actions에서 번역하기 →" });
+        }
+        if (e.relayDown) {
+          const stored = await engine.loadStored(videoId, target);
+          if (stored) return stored;
+          return waitForTranslation(videoId, target, job);
+        }
+      }
+      const stored = await engine.loadStored(videoId, target);
+      if (stored) return { ...stored, notice };
       try {
         const result = await engine.translateVideoWith(engine.relayCaptions(relay), videoId, target, "auto",
           (m) => { if (job === state.job && !/^\s+번역 \d/.test(m)) setBusy(true, m.replace(/^자막 가져오는 중:.*/, "자막을 가져오는 중…")); },
           (d, t) => { if (job === state.job) setBusy(true, `Google로 번역 중… (${d}/${t})`, 0.1 + 0.9 * d / t); });
-        writeCache(ckey, result);
-        return result;
+        return { ...result, notice };
       } catch (e) {
         if (!e.relayDown) {
           throw Object.assign(new Error(`${e.message} 자막 파일이 있으면 아래 '자막 파일 직접 업로드'를 쓰거나, 저장소 주인이 GitHub Actions의 'Translate video'로 번역할 수 있습니다.`),
             { link: actionsUrl(), linkText: " Actions에서 번역하기 →" });
         }
-        // Relay unreachable: fall back to the Actions queue below.
       }
     }
+    const stored = await engine.loadStored(videoId, target);
+    if (stored) { loadVideo(videoId); return stored; }
     return waitForTranslation(videoId, target, job);
   }
 
@@ -211,9 +332,9 @@ function showResult(result) {
   }
   state.current = -1;
   renderTranscript();
-  const names = { youtube: "YouTube 자동번역", google: "Google 번역", none: "번역 안 함 (같은 언어)" };
+  const names = { claude: "AI (Claude, 자연스러운 번역)", youtube: "YouTube 자동번역", google: "Google 번역", none: "번역 안 함 (같은 언어)" };
   const lang = (c) => (c ? `${koName(c) || c}` : "?");
-  $("meta").textContent = `원문 언어: ${lang(result.source_lang)} (자동 인식) → ${lang(result.target_lang)} · 번역: ${names[result.engine] || result.engine} · 자막 ${state.segments.length}줄`;
+  $("meta").textContent = `${result.from === "audio" ? "소리 인식 · " : ""}원문 언어: ${lang(result.source_lang)} (자동 인식) → ${lang(result.target_lang)} · 번역: ${names[result.engine] || result.engine} · 자막 ${state.segments.length}줄${result.notice ? ` · ⚠ ${result.notice}` : ""}`;
 }
 
 // ------------------------------------------------------------- player
@@ -245,6 +366,12 @@ function tick() {
     const t = state.player.getCurrentTime() - state.offset;
     const idx = findSegment(t);
     if (idx !== state.current) setCurrent(idx);
+    // Live listening runs a few seconds behind the video: until a line for the
+    // current moment exists, keep showing the line heard last.
+    if (idx === -1 && state.live && state.liveLast && performance.now() - state.liveLast.at < 7000) {
+      $("cap-tr").textContent = state.liveLast.seg.translation || "";
+      $("cap-orig").textContent = state.liveLast.seg.text;
+    }
   }
   requestAnimationFrame(tick);
 }
