@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 const CFG = window.APP_CONFIG || {};
 const state = {
   mode: "browser", // "server" when the Python backend answers, else "browser" (GitHub Pages)
-  serverCfg: null, player: null, ready: false, segments: [], current: -1, offset: 0, videoId: null, result: null,
+  serverCfg: null, siteClaude: false, player: null, ready: false, segments: [], current: -1, offset: 0, videoId: null, result: null,
 };
 const settings = {
   get workerUrl() { return localStorage.getItem("workerUrl") || CFG.workerUrl || ""; },
@@ -34,6 +34,7 @@ async function init() {
     $("api-key").value = settings.apiKey;
     $("model").value = localStorage.getItem("model") || "";
     if (!settings.workerUrl) $("settings").open = true;
+    state.siteClaude = await engine.siteClaudeAvailable(settings.workerUrl);
   }
   fillEngines();
 
@@ -54,7 +55,8 @@ function fillEngines() {
     const claude = state.serverCfg.claude_available;
     opts = [["auto", `자동 (${claude ? "Claude" : "YouTube"})`], ["claude", "Claude", !claude], ["youtube", "YouTube 자동번역"]];
   } else {
-    const claude = !!settings.apiKey;
+    // Claude works with the visitor's own key, or with the site's key held by the Worker.
+    const claude = !!settings.apiKey || state.siteClaude;
     opts = [["auto", `자동 (${claude ? "Claude" : "YouTube"})`], ["youtube", "YouTube 자동번역"],
       ["google", "Google 번역 (무료)"], ["claude", claude ? "Claude" : "Claude (API 키 필요)", !claude]];
   }
@@ -70,11 +72,12 @@ function koName(code) {
 
 $("form").addEventListener("submit", (e) => { e.preventDefault(); start(); });
 $("upload").addEventListener("click", () => start(true));
-$("save-settings").addEventListener("click", () => {
+$("save-settings").addEventListener("click", async () => {
   const set = (k, v) => (v ? localStorage.setItem(k, v) : localStorage.removeItem(k));
   set("workerUrl", $("worker-url").value.trim());
   set("apiKey", $("api-key").value.trim());
   set("model", $("model").value.trim());
+  state.siteClaude = await engine.siteClaudeAvailable(settings.workerUrl);
   fillEngines();
   $("saved").textContent = "저장했습니다.";
   setTimeout(() => ($("saved").textContent = ""), 2000);
@@ -137,11 +140,12 @@ async function runServer(url, target, useFile) {
 async function runBrowser(url, target, useFile) {
   const videoId = engine.extractVideoId(url);
   let eng = $("engine").value;
-  if (eng === "auto") eng = settings.apiKey ? "claude" : "youtube";
-  if (eng === "claude" && !settings.apiKey) throw new Error("Claude 번역을 쓰려면 '설정'에서 API 키를 입력하세요.");
-  if (useFile && eng === "youtube") eng = settings.apiKey ? "claude" : "google";
+  const claudeOk = !!settings.apiKey || state.siteClaude;
+  if (eng === "auto") eng = claudeOk ? "claude" : "youtube";
+  if (eng === "claude" && !claudeOk) throw new Error("Claude 번역을 쓰려면 '설정'에서 API 키를 입력하세요.");
+  if (useFile && eng === "youtube") eng = claudeOk ? "claude" : "google";
 
-  const ckey = engine.cache.key(videoId, target, eng, eng === "claude" ? settings.model : "");
+  const ckey = engine.cache.key(videoId, target, eng, eng === "claude" ? (settings.apiKey ? settings.model : "site") : "");
   if (!useFile) {
     const hit = engine.cache.get(ckey);
     if (hit) { loadVideo(videoId); return hit; }
@@ -164,7 +168,8 @@ async function runBrowser(url, target, useFile) {
   const progress = (d, t) => setBusy(true, `번역 중… (${d}/${t})`, 0.1 + 0.9 * d / t);
   if (eng === "claude") {
     setBusy(true, `Claude로 ${segments.length}줄 번역 중…`, 0.1);
-    await engine.translateWithClaude(segments, target, source, { apiKey: settings.apiKey, model: settings.model }, progress);
+    const opts = settings.apiKey ? { apiKey: settings.apiKey, model: settings.model } : { workerUrl: settings.workerUrl };
+    await engine.translateWithClaude(segments, target, source, opts, progress);
   } else if (eng === "google") {
     setBusy(true, `Google로 ${segments.length}줄 번역 중…`, 0.1);
     await engine.translateWithGoogle(segments, target, progress);

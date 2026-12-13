@@ -87,3 +87,25 @@ test("vendored Claude SDK sends the expected request", async () => {
   assert.match(headers.get("anthropic-beta"), /server-side-fallback-2026-07-01/);
   assert.equal(headers.get("anthropic-dangerous-direct-browser-access"), "true");
 });
+
+test("translateWithClaude uses the Worker when there is no own key", async () => {
+  const { translateWithClaude, siteClaudeAvailable } = await import("../../assets/engine.js");
+  const posts = [];
+  globalThis.fetch = async (u, init) => {
+    u = String(u);
+    if (u.endsWith("/health")) return Response.json({ ok: true, claude: true });
+    assert.equal(u, "https://w.dev/translate");
+    const p = JSON.parse(init.body); posts.push(p);
+    return Response.json({ translations: p.translate.map((t) => ({ id: t.id, text: t.text.toUpperCase() })) });
+  };
+  assert.equal(await siteClaudeAvailable("https://w.dev"), true);
+  assert.equal(await siteClaudeAvailable(""), false);
+  const segs = Array.from({ length: 70 }, (_, i) => ({ text: `l${i}` }));
+  await translateWithClaude(segs, "ko", "en", { workerUrl: "https://w.dev" });
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].context.length, 5);
+  assert.equal(segs[69].translation, "L69");
+
+  globalThis.fetch = async () => Response.json({ error: "번역 요청이 너무 많습니다." }, { status: 429 });
+  await assert.rejects(translateWithClaude([{ text: "a" }], "ko", null, { workerUrl: "https://w.dev" }), /너무 많습니다/);
+});
