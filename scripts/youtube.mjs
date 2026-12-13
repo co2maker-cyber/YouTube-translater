@@ -1,6 +1,6 @@
 // Fetches YouTube captions (and optionally YouTube's own machine translation).
-// Runs in GitHub Actions (Node 20+), not in the browser: browsers can't read
-// YouTube captions because of CORS.
+// Runs in GitHub Actions (Node 20+) and in the Cloudflare Worker (worker/worker.js),
+// not in the browser: browsers can't read YouTube captions because of CORS.
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 const INNERTUBE_CONTEXT = { client: { clientName: "ANDROID", clientVersion: "20.10.38" } };
@@ -21,10 +21,16 @@ export async function getCaptions(videoId, lang, tlang) {
   track = track || tracks.find((t) => !t.generated) || tracks[0];
 
   const original = await fetchTimedText(track.baseUrl);
-  let translated = null;
+  let translated = null, translateError = null;
   if (tlang && tlang !== track.code) {
     if (!track.translatable) throw httpError(400, "YouTube 자동 번역을 지원하지 않는 자막입니다.");
-    translated = await fetchTimedText(`${track.baseUrl}&tlang=${encodeURIComponent(tlang)}`);
+    try {
+      translated = await fetchTimedText(`${track.baseUrl}&tlang=${encodeURIComponent(tlang)}`);
+    } catch (e) {
+      // YouTube often answers 429 to its auto-translation alone while plain
+      // captions still work: return the captions so callers can use Google.
+      translateError = e.message;
+    }
   }
   const byStart = new Map((translated || []).map((s) => [s.start.toFixed(2), s.text]));
   const segments = original.map((s, i) => ({
@@ -35,6 +41,7 @@ export async function getCaptions(videoId, lang, tlang) {
     video_id: videoId,
     source_lang: track.code,
     translated_to: translated ? tlang : null,
+    ...(translateError ? { translate_error: translateError } : {}),
     tracks: tracks.map(({ baseUrl, ...t }) => t),
     segments,
   };

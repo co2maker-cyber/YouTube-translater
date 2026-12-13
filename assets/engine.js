@@ -1,5 +1,6 @@
-// Shared by the site (GitHub Pages) and the translation job (GitHub Actions,
-// scripts/translate.mjs). Videos translated by the job are stored in data/;
+// Shared by the site, the translation job (GitHub Actions, scripts/translate.mjs).
+// The site translates a link live through the Cloudflare Worker caption relay
+// (worker/worker.js); videos translated by the job are stored in data/;
 // uploaded subtitle files are translated right in the browser.
 
 export const LANGUAGES = {
@@ -26,6 +27,24 @@ export function extractVideoId(input) {
   }
   if (id && ID_RE.test(id)) return id;
   throw new Error("올바른 YouTube 링크가 아닙니다.");
+}
+
+// ------------------------------------------------------------- caption relay (Cloudflare Worker)
+// Browsers can't read YouTube captions (no CORS), so the Worker fetches them.
+// Same shape as scripts/youtube.mjs getCaptions; errors carry the Worker's message.
+export function relayCaptions(relayBase) {
+  return async (videoId, lang, tlang) => {
+    const u = new URL("api/captions", relayBase);
+    u.searchParams.set("v", videoId);
+    if (lang) u.searchParams.set("lang", lang);
+    if (tlang) u.searchParams.set("tlang", tlang);
+    let r;
+    try { r = await fetch(u); } catch { throw Object.assign(new Error("자막 중계 서버(Cloudflare)에 연결할 수 없습니다."), { relayDown: true }); }
+    const data = await r.json().catch(() => null);
+    if (!data) throw Object.assign(new Error(`자막 중계 서버가 응답하지 않습니다 (${r.status}).`), { relayDown: true });
+    if (!r.ok) throw Object.assign(new Error(data.error || `자막을 가져오지 못했습니다 (${r.status})`), { status: r.status });
+    return data;
+  };
 }
 
 // ------------------------------------------------------------- stored translations (data/)
@@ -167,4 +186,53 @@ export async function translateWithGoogle(segments, target, onProgress, source =
     onProgress?.(++done, groups.length);
   });
   return [...seen].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+}
+
+// ------------------------------------------------------------- whole video
+const base = (code) => (code || "").split("-")[0].toLowerCase();
+
+// getCaptions(videoId, lang, tlang) returns { source_lang, translated_to, segments }:
+// scripts/youtube.mjs in Node, or the Cloudflare Worker relay in the browser.
+// engine: "auto" tries YouTube's translation and falls back to Google;
+// "youtube" or "google" uses only that one.
+export async function translateVideoWith(getCaptions, input, target, engine = "auto", log = () => {}, onProgress = null) {
+  const videoId = extractVideoId(input);
+  if (!LANGUAGES[target]) throw new Error(`지원하지 않는 언어입니다: ${target}`);
+  if (!["auto", "youtube", "google"].includes(engine)) throw new Error(`알 수 없는 번역 방식입니다: ${engine}`);
+
+  log(`자막 가져오는 중: ${videoId}`);
+  let data;
+  if (engine !== "google") {
+    try {
+      data = await getCaptions(videoId, "", target);
+    } catch (e) {
+      // Only a track YouTube can't translate is worth retrying with Google.
+      if (engine === "youtube" || !/자동 번역을 지원하지/.test(e.message)) throw e;
+      log("YouTube 자동번역을 쓸 수 없어 Google 번역으로 바꿉니다.");
+    }
+  }
+  data = data || (await getCaptions(videoId, "", ""));
+  const source = data.source_lang;
+  const segments = data.segments;
+  log(`자막 ${segments.length}줄, 원문 언어: ${source} (자막에서 인식)`);
+
+  let used;
+  if (base(source) === base(target)) {
+    // Already in the target language: show the captions as they are.
+    for (const s of segments) s.translation = s.text;
+    used = "none";
+  } else if (data.translated_to && segments.some((s) => s.translation)) {
+    used = "youtube";
+  } else {
+    if (engine === "youtube") {
+      throw new Error(data.translate_error
+        ? `YouTube 자동번역을 가져오지 못했습니다: ${data.translate_error} 번역 방식을 auto나 google로 바꿔 보세요.`
+        : "YouTube 자동번역 결과가 비어 있습니다. 번역 방식을 auto나 google로 바꿔 보세요.");
+    }
+    if (data.translate_error) log(`YouTube 자동번역을 가져오지 못해 Google 번역으로 바꿉니다: ${data.translate_error}`);
+    log(`Google 번역으로 ${target} 번역`);
+    await translateWithGoogle(segments, target, (d, t) => { log(`  번역 ${d}/${t}`); onProgress?.(d, t); }, base(source) || "auto");
+    used = "google";
+  }
+  return { video_id: videoId, source_lang: source, target_lang: target, engine: used, segments };
 }

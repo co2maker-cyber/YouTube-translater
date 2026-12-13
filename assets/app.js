@@ -64,7 +64,7 @@ async function waitForTranslation(videoId, target, job) {
     let msg = "이 영상은 아직 이 언어로 번역되지 않았습니다.";
     if (others.length) msg += ` 번역된 언어: ${others.join(", ")}.`;
     msg += ` 저장소 주인이 GitHub Actions의 'Translate video'에 링크를 넣어 실행하면 보통 약 ${engine.formatDuration(estimate)} 뒤 볼 수 있습니다.`;
-    msg += " 실행한 뒤 이 화면에서 다시 '보기'를 누르면 남은 시간을 보여 드립니다. 자막 파일이 있으면 아래 '자막 파일 직접 업로드'를 쓰세요.";
+    msg += " 실행한 뒤 이 화면에서 다시 '번역해서 보기'를 누르면 남은 시간을 보여 드립니다. 자막 파일이 있으면 아래 '자막 파일 직접 업로드'를 쓰세요.";
     throw Object.assign(new Error(msg), { link: actionsUrl() });
   }
 
@@ -97,10 +97,26 @@ async function waitForTranslation(videoId, target, job) {
       }
       run = latest;
     }
-    if (now > deadline) throw new Error("예상보다 오래 걸리고 있습니다. 잠시 뒤 다시 '보기'를 눌러 주세요.");
+    if (now > deadline) throw new Error("예상보다 오래 걸리고 있습니다. 잠시 뒤 다시 '번역해서 보기'를 눌러 주세요.");
     await sleep(1000);
   }
   throw new Error("취소됨");
+}
+
+// Where the Cloudflare caption relay lives: the same site when it is served by the
+// Worker (*.workers.dev), otherwise (GitHub Pages) the address in config.js.
+function relayBase() {
+  if (location.hostname.endsWith(".github.io")) return CFG.relayUrl ? CFG.relayUrl.replace(/\/?$/, "/") : "";
+  return new URL("/", location.href).href;
+}
+
+function readCache(key) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } }
+function writeCache(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); }
+  catch { // storage full: drop older translations and try once more
+    Object.keys(localStorage).filter((k) => k.startsWith("ytt:")).forEach((k) => localStorage.removeItem(k));
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* give up */ }
+  }
 }
 
 function actionsUrl() {
@@ -149,8 +165,30 @@ async function start(useFile = false) {
 async function runBrowser(url, target, useFile, job) {
   const videoId = engine.extractVideoId(url);
   if (!useFile) {
+    // 1) translated earlier by the Actions queue, 2) translated earlier in this browser,
+    // 3) translate now through the Cloudflare caption relay, 4) wait for the Actions queue.
     const stored = await engine.loadStored(videoId, target);
     if (stored) { loadVideo(videoId); return stored; }
+    const ckey = `ytt:${videoId}.${target}`;
+    const cached = readCache(ckey);
+    if (cached) { loadVideo(videoId); return cached; }
+    const relay = relayBase();
+    if (relay) {
+      loadVideo(videoId); // watch while translating
+      try {
+        const result = await engine.translateVideoWith(engine.relayCaptions(relay), videoId, target, "auto",
+          (m) => { if (job === state.job && !/^\s+번역 \d/.test(m)) setBusy(true, m.replace(/^자막 가져오는 중:.*/, "자막을 가져오는 중…")); },
+          (d, t) => { if (job === state.job) setBusy(true, `Google로 번역 중… (${d}/${t})`, 0.1 + 0.9 * d / t); });
+        writeCache(ckey, result);
+        return result;
+      } catch (e) {
+        if (!e.relayDown) {
+          throw Object.assign(new Error(`${e.message} 자막 파일이 있으면 아래 '자막 파일 직접 업로드'를 쓰거나, 저장소 주인이 GitHub Actions의 'Translate video'로 번역할 수 있습니다.`),
+            { link: actionsUrl(), linkText: " Actions에서 번역하기 →" });
+        }
+        // Relay unreachable: fall back to the Actions queue below.
+      }
+    }
     return waitForTranslation(videoId, target, job);
   }
 

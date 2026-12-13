@@ -1,0 +1,16 @@
+// Cloudflare Workers 설정. Cloudflare의 GitHub 연결이 main에 푸시될 때마다 이 설정으로 배포합니다.
+// Worker 하나가 사이트 화면(index.html, assets/, data/)과 자막 중계(/api/captions)를 함께 제공합니다.
+{
+  "name": "youtube-translater",
+  "main": "worker/worker.js",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    // 올리는 파일은 .assetsignore로 사이트 파일만 남깁니다.
+    "directory": ".",
+    "binding": "ASSETS"
+  },
+  "vars": {
+    // 자막 중계를 쓸 수 있는 다른 사이트 (쉼표로 구분). 같은 주소의 사이트는 항상 쓸 수 있습니다.
+    "ALLOWED_ORIGINS": "https://co2maker-cyber.github.io"
+  }
+}
