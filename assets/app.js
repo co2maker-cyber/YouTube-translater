@@ -3,8 +3,7 @@ import * as engine from "./engine.js";
 const $ = (id) => document.getElementById(id);
 const CFG = window.APP_CONFIG || {};
 const state = {
-  mode: "browser", // "server" when the Python backend answers, else "browser" (GitHub Pages)
-  serverCfg: null, siteClaude: false, player: null, ready: false, segments: [], current: -1, offset: 0, videoId: null, result: null,
+  siteClaude: false, player: null, ready: false, segments: [], current: -1, offset: 0, videoId: null, result: null,
 };
 const settings = {
   get workerUrl() { return localStorage.getItem("workerUrl") || CFG.workerUrl || ""; },
@@ -16,26 +15,15 @@ init();
 
 // ------------------------------------------------------------- setup
 async function init() {
-  try {
-    const r = await fetch("api/config");
-    if (r.ok && (r.headers.get("content-type") || "").includes("json")) {
-      state.serverCfg = await r.json();
-      state.mode = "server";
-    }
-  } catch { /* static hosting */ }
-
-  const langs = state.serverCfg?.languages || engine.LANGUAGES;
-  for (const [code, name] of Object.entries(langs)) $("target").add(new Option(`${koName(code) || name} (${code})`, code));
+  for (const [code, name] of Object.entries(engine.LANGUAGES)) $("target").add(new Option(`${koName(code) || name} (${code})`, code));
   $("target").value = localStorage.getItem("target") || "ko";
 
-  if (state.mode === "browser") {
-    $("settings").hidden = false;
-    $("worker-url").value = settings.workerUrl;
-    $("api-key").value = settings.apiKey;
-    $("model").value = localStorage.getItem("model") || "";
-    if (!settings.workerUrl) $("settings").open = true;
-    state.siteClaude = await engine.siteClaudeAvailable(settings.workerUrl);
-  }
+  $("settings").hidden = false;
+  $("worker-url").value = settings.workerUrl;
+  $("api-key").value = settings.apiKey;
+  $("model").value = localStorage.getItem("model") || "";
+  if (!settings.workerUrl) $("settings").open = true;
+  state.siteClaude = await engine.siteClaudeAvailable(settings.workerUrl);
   fillEngines();
 
   const params = new URLSearchParams(location.search);
@@ -50,16 +38,10 @@ function fillEngines() {
   const sel = $("engine");
   const prev = localStorage.getItem("engine") || sel.value || "auto";
   sel.innerHTML = "";
-  let opts;
-  if (state.mode === "server") {
-    const claude = state.serverCfg.claude_available;
-    opts = [["auto", `자동 (${claude ? "Claude" : "YouTube"})`], ["claude", "Claude", !claude], ["youtube", "YouTube 자동번역"]];
-  } else {
-    // Claude works with the visitor's own key, or with the site's key held by the Worker.
-    const claude = !!settings.apiKey || state.siteClaude;
-    opts = [["auto", `자동 (${claude ? "Claude" : "YouTube"})`], ["youtube", "YouTube 자동번역"],
-      ["google", "Google 번역 (무료)"], ["claude", claude ? "Claude" : "Claude (API 키 필요)", !claude]];
-  }
+  // Claude works with the visitor's own key, or with the site's key held by the Worker.
+  const claude = !!settings.apiKey || state.siteClaude;
+  const opts = [["auto", `자동 (${claude ? "Claude" : "YouTube"})`], ["youtube", "YouTube 자동번역"],
+    ["google", "Google 번역 (무료)"], ["claude", claude ? "Claude" : "Claude (API 키 필요)", !claude]];
   for (const [v, label, disabled] of opts) {
     const o = new Option(label, v); o.disabled = !!disabled; sel.add(o);
   }
@@ -103,37 +85,13 @@ async function start(useFile = false) {
 
   setBusy(true, "요청 중…", 0.02);
   try {
-    const result = state.mode === "server" ? await runServer(url, target, useFile) : await runBrowser(url, target, useFile);
+    const result = await runBrowser(url, target, useFile);
     showResult(result);
     history.replaceState(null, "", `?v=${result.video_id}&lang=${result.target_lang}`);
   } catch (err) {
     showError(err.message || String(err));
   } finally {
     setBusy(false);
-  }
-}
-
-async function runServer(url, target, useFile) {
-  let res;
-  if (useFile) {
-    const f = $("file").files[0];
-    if (!f) throw new Error("자막 파일을 선택하세요.");
-    const fd = new FormData();
-    fd.append("url", url); fd.append("target_lang", target); fd.append("file", f);
-    res = await api("api/translate-file", { method: "POST", body: fd });
-  } else {
-    res = await api("api/translate", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url, target_lang: target, engine: $("engine").value }),
-    });
-  }
-  loadVideo(res.video_id); // watch while translating
-  for (;;) {
-    const job = await api(`api/jobs/${res.job_id}`);
-    setBusy(true, job.message, job.progress);
-    if (job.status === "done") return job.result;
-    if (job.status === "error") throw new Error(job.error);
-    await new Promise((r) => setTimeout(r, 800));
   }
 }
 
@@ -177,14 +135,6 @@ async function runBrowser(url, target, useFile) {
   const result = { video_id: videoId, source_lang: source, target_lang: target, engine: eng, segments };
   if (!useFile) engine.cache.set(ckey, result);
   return result;
-}
-
-async function api(path, opts) {
-  const r = await fetch(path, opts);
-  let data = null;
-  try { data = await r.json(); } catch { /* non-JSON */ }
-  if (!r.ok) throw new Error((data && data.detail) || `요청 실패 (${r.status})`);
-  return data;
 }
 
 function showResult(result) {
