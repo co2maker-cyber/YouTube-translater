@@ -1,0 +1,182 @@
+// Burns the translated subtitles into a video file the user picks, right in
+// the browser (nothing is uploaded): the video plays in a hidden element, each
+// frame is drawn onto a canvas with the subtitle on top, and the canvas plus
+// the video's own sound are recorded with MediaRecorder.
+// Takes about as long as the video itself, and the tab must stay visible
+// (browsers slow down drawing in background tabs).
+
+export const supported = () =>
+  typeof MediaRecorder !== "undefined" && !!HTMLCanvasElement.prototype.captureStream && typeof AudioContext !== "undefined";
+
+// Best format this browser can record: MP4 where possible, otherwise WebM.
+export function pickFormat() {
+  const types = [
+    ["video/mp4;codecs=avc1.640028,mp4a.40.2", "mp4"],
+    ["video/mp4;codecs=avc1,mp4a", "mp4"],
+    ["video/mp4", "mp4"],
+    ["video/webm;codecs=vp9,opus", "webm"],
+    ["video/webm;codecs=vp8,opus", "webm"],
+    ["video/webm", "webm"],
+  ];
+  return types.find(([t]) => MediaRecorder.isTypeSupported(t)) || null;
+}
+
+// Segment showing at time t (seconds), segments sorted by start, each with `end`.
+export function segmentAt(segments, t) {
+  let lo = 0, hi = segments.length - 1, ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (segments[mid].start <= t) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return ans >= 0 && t < segments[ans].end ? segments[ans] : null;
+}
+
+// Splits text into lines that fit maxWidth (by words, or by characters for
+// languages written without spaces).
+export function wrapText(ctx, text, maxWidth) {
+  const words = text.includes(" ") ? text.split(/(\s+)/) : [...text];
+  const lines = [];
+  let line = "";
+  for (const w of words) {
+    const test = line + w;
+    if (line && ctx.measureText(test.trim()).width > maxWidth) { lines.push(line.trim()); line = w.trimStart(); }
+    else line = test;
+  }
+  if (line.trim()) lines.push(line.trim());
+  return lines;
+}
+
+// Draws one subtitle like the on-screen overlay: original (yellow, smaller)
+// above the translation (white, bold), each on a dark rounded box.
+export function drawSubtitle(ctx, seg, w, h, { mode = "both", size = 24 } = {}) {
+  if (!seg || mode === "off") return;
+  const scale = h / 540; // size is set for a ~540 px tall player
+  const trPx = Math.round(size * scale), orPx = Math.round(size * 0.72 * scale);
+  const font = (px, bold) => `${bold ? "600 " : ""}${px}px system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif`;
+  const blocks = [];
+  if ((mode === "both" || mode === "orig") && seg.text) blocks.push({ text: seg.text, px: orPx, bold: false, color: "#ffd54a" });
+  if ((mode === "both" || mode === "tr") && seg.translation) blocks.push({ text: seg.translation, px: trPx, bold: true, color: "#ffffff" });
+  if (!blocks.length) return;
+
+  const maxW = w * 0.88;
+  const laid = blocks.map((b) => {
+    ctx.font = font(b.px, b.bold);
+    const lines = wrapText(ctx, b.text, maxW - b.px);
+    return { ...b, lines, lineH: Math.round(b.px * 1.35) };
+  });
+  const gap = Math.round(4 * scale), padY = Math.round(2 * scale) + 2;
+  const total = laid.reduce((n, b) => n + b.lines.length * b.lineH + padY * 2, 0) + gap * (laid.length - 1);
+  let y = Math.round(h * 0.91) - total;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const b of laid) {
+    ctx.font = font(b.px, b.bold);
+    const boxW = Math.min(maxW, Math.max(...b.lines.map((l) => ctx.measureText(l).width)) + b.px * 0.8);
+    const boxH = b.lines.length * b.lineH + padY * 2;
+    ctx.fillStyle = "rgba(0,0,0,0.72)";
+    roundRect(ctx, (w - boxW) / 2, y, boxW, boxH, Math.round(6 * scale));
+    ctx.fill();
+    ctx.fillStyle = b.color;
+    b.lines.forEach((l, i) => ctx.fillText(l, w / 2, y + padY + b.lineH * (i + 0.5)));
+    y += boxH + gap;
+  }
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// Returns { promise, cancel }. promise resolves to { blob, ext }.
+// opts: segments (with start/end), mode, size, offset (sync seconds), onProgress(0..1)
+export function burnSubtitles(file, opts) {
+  let cancelled = false, cleanup = () => {};
+  const promise = (async () => {
+    const format = pickFormat();
+    if (!format) throw new Error("이 브라우저는 영상 녹화를 지원하지 않습니다. PC의 크롬이나 엣지를 써 주세요.");
+    const url = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    video.src = url;
+    video.playsInline = true;
+    video.preload = "auto";
+    await new Promise((ok, fail) => {
+      video.onloadedmetadata = ok;
+      video.onerror = () => fail(new Error("이 영상 파일을 열지 못했습니다. mp4나 webm 파일을 써 보세요."));
+    });
+    if (!video.videoWidth) throw new Error("영상에 화면이 없습니다. 소리만 있는 파일에는 자막을 입힐 수 없습니다.");
+
+    // Keep very large videos at most 1080 px tall so recording keeps up.
+    const k = Math.min(1, 1080 / video.videoHeight);
+    const w = Math.round(video.videoWidth * k / 2) * 2, h = Math.round(video.videoHeight * k / 2) * 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext("2d");
+
+    // The video's sound goes into the recording only (not to the speakers).
+    const actx = new AudioContext();
+    const dest = actx.createMediaStreamDestination();
+    try { actx.createMediaElementSource(video).connect(dest); } catch { /* no audio track */ }
+    const fps = 30;
+    const stream = new MediaStream([...canvas.captureStream(fps).getVideoTracks(), ...dest.stream.getAudioTracks()]);
+    const recorder = new MediaRecorder(stream, {
+      mimeType: format[0],
+      videoBitsPerSecond: Math.min(8_000_000, Math.max(2_000_000, Math.round(w * h * fps * 0.1))),
+      audioBitsPerSecond: 160_000,
+    });
+    const chunks = [];
+    recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+
+    let raf = 0;
+    // A hidden tab stops drawing frames: pause video and recording until it is visible again.
+    const onVisibility = () => {
+      if (cancelled || video.ended || recorder.state === "inactive") return;
+      if (document.hidden) { pausedForHidden = true; video.pause(); recorder.pause(); opts.onHidden?.(true); }
+      else if (pausedForHidden) { pausedForHidden = false; recorder.resume(); video.play(); raf = requestAnimationFrame(loop); opts.onHidden?.(false); }
+    };
+    let pausedForHidden = false;
+    document.addEventListener("visibilitychange", onVisibility);
+    cleanup = () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      cancelAnimationFrame(raf);
+      video.pause();
+      if (recorder.state !== "inactive") recorder.stop();
+      actx.close().catch(() => {});
+      URL.revokeObjectURL(url);
+    };
+
+    const draw = () => {
+      ctx.drawImage(video, 0, 0, w, h);
+      drawSubtitle(ctx, segmentAt(opts.segments, video.currentTime - (opts.offset || 0)), w, h, opts);
+      opts.onProgress?.(video.duration ? video.currentTime / video.duration : 0);
+    };
+    const loop = () => {
+      draw();
+      if (!video.ended && !cancelled && !pausedForHidden) raf = requestAnimationFrame(loop);
+    };
+
+    const done = new Promise((ok) => { recorder.onstop = ok; });
+    video.currentTime = 0;
+    await new Promise((ok) => { video.onseeked = ok; if (video.readyState >= 2 && video.currentTime === 0) ok(); });
+    draw();
+    recorder.start(1000);
+    await actx.resume();
+    await video.play();
+    loop();
+    await new Promise((ok) => { video.onended = ok; video.onpause = () => cancelled && ok(); });
+    draw();
+    if (recorder.state !== "inactive") recorder.stop();
+    await done;
+    cleanup();
+    if (cancelled) throw Object.assign(new Error("취소했습니다."), { cancelled: true });
+    return { blob: new Blob(chunks, { type: format[0].split(";")[0] }), ext: format[1] };
+  })();
+  return {
+    promise,
+    cancel: () => { cancelled = true; cleanup(); },
+  };
+}

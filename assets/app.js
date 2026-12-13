@@ -1,5 +1,6 @@
 import * as engine from "./engine.js";
 import * as listen from "./listen.js";
+import * as burn from "./burn.js";
 
 const $ = (id) => document.getElementById(id);
 const CFG = window.APP_CONFIG || {};
@@ -195,6 +196,49 @@ async function startMediaFile() {
   }
 }
 
+// ------------------------------------------------------------- video with subtitles burned in
+let burning = null;
+async function startBurn() {
+  hideError();
+  if (burning) return;
+  if (!state.segments.length) return showError("먼저 영상을 번역해서 자막을 띄워 주세요. 그 자막을 영상 파일에 입힙니다.");
+  const f = $("burn-file").files[0];
+  if (!f) return showError("자막을 입힐 원본 영상 파일을 고르세요.");
+  if (!burn.supported()) return showError("이 브라우저는 영상 만들기를 지원하지 않습니다. PC의 크롬이나 엣지를 써 주세요.");
+  const status = (t) => { $("burn-status").textContent = t; };
+  $("burn-link").hidden = true;
+  $("burn").disabled = true;
+  $("burn-cancel").hidden = false;
+  const started = performance.now();
+  burning = burn.burnSubtitles(f, {
+    segments: state.segments, mode: $("mode").value, size: +$("size").value, offset: state.offset,
+    onProgress: (p) => {
+      const el = (performance.now() - started) / 1000;
+      const left = p > 0.02 ? el / p - el : null;
+      status(`만드는 중… ${Math.round(p * 100)}%${left != null ? ` · 남은 시간 약 ${engine.formatDuration(left)}` : ""} · 이 탭을 띄워 둔 채 기다려 주세요.`);
+    },
+    onHidden: (hidden) => { if (hidden) document.title = "⏸ 영상 만들기 일시정지"; else document.title = "YouTube 번역 자막"; },
+  });
+  try {
+    const { blob, ext } = await burning.promise;
+    const a = $("burn-link");
+    if (a.href) URL.revokeObjectURL(a.href);
+    a.href = URL.createObjectURL(blob);
+    const base = f.name.replace(/\.[^.]+$/, "");
+    a.download = `${base}.${state.result?.target_lang || "sub"}.자막.${ext}`;
+    a.hidden = false;
+    status(`다 만들었습니다 (${(blob.size / 1048576).toFixed(1)}MB, ${ext.toUpperCase()}). '영상 저장'을 누르세요.`);
+  } catch (e) {
+    status(e.cancelled ? "취소했습니다." : `만들지 못했습니다: ${e.message}`);
+  } finally {
+    burning = null;
+    $("burn").disabled = false;
+    $("burn-cancel").hidden = true;
+    document.title = "YouTube 번역 자막";
+  }
+}
+$("burn-cancel").addEventListener("click", () => burning?.cancel());
+
 // Where the Cloudflare caption relay lives: the same site when it is served by the
 // Worker (*.workers.dev), otherwise (GitHub Pages) the address in config.js.
 function relayBase() {
@@ -222,6 +266,7 @@ function koName(code) {
 $("form").addEventListener("submit", (e) => { e.preventDefault(); start(); });
 $("upload").addEventListener("click", () => start(true));
 $("upload-media").addEventListener("click", startMediaFile);
+$("burn").addEventListener("click", startBurn);
 $("listen").addEventListener("click", () => (state.live ? state.live.stop() : startLive()));
 $("mode").addEventListener("change", () => setMode($("mode").value));
 $("fs-mode").addEventListener("change", () => setMode($("fs-mode").value));

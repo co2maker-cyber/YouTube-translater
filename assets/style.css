@@ -110,3 +110,13 @@ body.no-scroll { overflow: hidden; }
 .listen-bar .hint { margin: 0; }
 #listen.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .advanced .row + .hint + .row { margin-top: 14px; }
+
+/* ---------- burn subtitles into a video file */
+.burn-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding: 10px 12px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.burn-bar .hint { flex-basis: 100%; margin: 0; }
+.burn-title { font-weight: 600; }
+.burn-bar input[type=file] { padding: 6px; max-width: 260px; }
+.burn-bar button, .burn-link { padding: 6px 12px; }
+#burn { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.burn-link { color: #fff; background: #1f8f4e; border-radius: 8px; text-decoration: none; font-weight: 600; }
