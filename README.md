@@ -25,9 +25,9 @@ YouTube 링크를 붙여넣으면 영상의 자막을 가져와 원하는 언어
    npx wrangler login     # Cloudflare 계정으로 로그인 (무료)
    npx wrangler deploy    # https://yt-caption-relay.<계정>.workers.dev 주소가 나옵니다
    ```
-   다른 사이트가 쓰지 못하게 하려면 `worker/wrangler.toml`의 `ALLOWED_ORIGINS`를 `"https://<계정>.github.io"`로 바꾸고 다시 배포하세요.
+   `worker/wrangler.toml`의 `ALLOWED_ORIGINS`는 `"https://co2maker-cyber.github.io"`로 정해 두어 다른 사이트에서는 쓸 수 없습니다. 저장소를 다른 계정으로 옮기면 이 값을 바꾸고 다시 배포하세요.
 3. **Worker 주소 연결**: `assets/config.js`의 `workerUrl`에 주소를 넣어 커밋하면 모든 방문자가 바로 쓸 수 있습니다. 또는 사이트의 **설정**에서 입력해도 됩니다(그 브라우저에만 저장).
-4. **Claude 번역(선택)**: 사이트의 **설정**에 본인 Anthropic API 키를 넣으면 Claude로 번역합니다. 키는 그 브라우저에만 저장되고 api.anthropic.com으로만 전송됩니다. 키가 없으면 YouTube 자동번역이나 Google 번역을 씁니다.
+4. **Claude 번역(선택)**: 사이트의 **설정**에 본인 Anthropic API 키를 넣으면 Claude로 번역합니다. 키는 그 브라우저에만 저장되고 api.anthropic.com으로만 전송됩니다. Claude SDK는 외부 CDN이 아니라 저장소의 `assets/vendor/anthropic-sdk.js`(1.20.0 고정)에서 불러옵니다. 키가 없으면 YouTube 자동번역이나 Google 번역을 씁니다.
 
 Worker 없이도 **자막 파일 업로드**로는 번역할 수 있습니다.
 

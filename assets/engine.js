@@ -75,13 +75,27 @@ function chunks(n, size) {
 }
 
 // ------------------------------------------------------------- Google (free, unofficial endpoint)
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const GOOGLE_RETRY = { tries: 4, baseMs: 1500 };
+
 async function googleTranslate(text, target, source = "auto") {
   const u = new URL("https://translate.googleapis.com/translate_a/single");
   u.search = new URLSearchParams({ client: "gtx", sl: source, tl: target, dt: "t", q: text });
-  const r = await fetch(u);
-  if (!r.ok) throw new Error(`Google 번역 요청 실패 (${r.status}). 잠시 후 다시 시도하세요.`);
-  const data = await r.json();
-  return (data[0] || []).map((p) => p[0]).join("");
+  // The free endpoint answers 429 when hit too fast: back off and retry
+  // (1.5s, 3s, 6s) instead of failing the whole video on one busy reply.
+  for (let attempt = 0; ; attempt++) {
+    let r;
+    try { r = await fetch(u); } catch { r = null; }
+    if (r?.ok) {
+      const data = await r.json();
+      return (data[0] || []).map((p) => p[0]).join("");
+    }
+    const retryable = !r || r.status === 429 || r.status >= 500;
+    if (!retryable || attempt + 1 >= GOOGLE_RETRY.tries) {
+      throw new Error(r ? `Google 번역 요청 실패 (${r.status}). 잠시 후 다시 시도하세요.` : "Google 번역에 연결할 수 없습니다.");
+    }
+    await sleep(GOOGLE_RETRY.baseMs * 2 ** attempt);
+  }
 }
 
 export async function translateWithGoogle(segments, target, onProgress) {
@@ -95,7 +109,7 @@ export async function translateWithGoogle(segments, target, onProgress) {
   });
   if (cur.length) groups.push(cur);
   let done = 0;
-  await pool(groups, 3, async (idx) => {
+  await pool(groups, 2, async (idx) => {
     const joined = idx.map((i) => segments[i].text.replace(/\n/g, " ")).join("\n");
     const lines = (await googleTranslate(joined, tl)).split("\n");
     if (lines.length === idx.length) idx.forEach((i, k) => { segments[i].translation = lines[k].trim(); });
@@ -132,7 +146,8 @@ const SCHEMA = {
   additionalProperties: false,
 };
 
-const SDK_URL = "https://esm.sh/@anthropic-ai/sdk@1.20.0";
+// Pinned copy kept in the repo (not a CDN), since this code handles the API key.
+const SDK_URL = "./vendor/anthropic-sdk.js";
 
 export async function translateWithClaude(segments, target, source, { apiKey, model }, onProgress) {
   const { default: Anthropic } = await import(SDK_URL);

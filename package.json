@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/js/*.test.mjs"
+    "test": "node --test tests/js/*.test.mjs",
+    "vendor-sdk": "npm i --no-save @anthropic-ai/sdk@1.20.0 && npx -y esbuild@0.25 node_modules/@anthropic-ai/sdk/index.mjs --bundle --format=esm --platform=browser --minify --legal-comments=inline \"--banner:js=// @anthropic-ai/sdk 1.20.0 (Apache-2.0), bundled for the browser. Rebuild: npm run vendor-sdk\" --outfile=assets/vendor/anthropic-sdk.js"
   }
 }
