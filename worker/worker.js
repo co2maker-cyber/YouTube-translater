@@ -179,7 +179,7 @@ async function handleListen(request, env) {
 
   let body;
   try { body = await request.json(); } catch { return json({ error: "요청을 해석하지 못했습니다." }, 400, headers); }
-  const { v = "", target = "", offset = 0, audio = "", context = [], lang = "" } = body || {};
+  const { v = "", target = "", offset = 0, audio = "", context = [], lang = "", quality = "" } = body || {};
   if (v && !ID_RE.test(v)) return json({ error: "올바른 영상 ID가 아닙니다." }, 400, headers);
   if (!LANGUAGES[target]) return json({ error: "지원하지 않는 언어입니다." }, 400, headers);
   if (lang && !LANG_RE.test(lang)) return json({ error: "올바른 언어 코드가 아닙니다." }, 400, headers);
@@ -233,7 +233,7 @@ async function handleListen(request, env) {
     if (env.ANTHROPIC_API_KEY) {
       try {
         segments = await translateWithClaude(makeClient(env), segments, target, language,
-          { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: env.LISTEN_EFFORT || "low", before });
+          { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: quality === "file" ? env.CLAUDE_EFFORT || "medium" : env.LISTEN_EFFORT || "low", before });
         engine = "claude";
       } catch (e) {
         return json({ language, segments, engine: null, error: e.message, code: "translate" }, 200, headers);

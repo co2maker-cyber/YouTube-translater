@@ -71,3 +71,26 @@ test("streaming resampler and chunker match the one-shot versions", async () => 
   const oneShot = splitChunks(long, 60);
   assert.deepEqual(streamed.map((x) => [+x.offset.toFixed(3), x.samples.length]), oneShot.map((x) => [+x.offset.toFixed(3), x.samples.length]));
 });
+
+test("spoken language: a wrong first guess (music, credits) doesn't stick", async () => {
+  const { LanguageVote } = await import("../../assets/listen.js");
+  const v = new LanguageVote();
+  const heard = (language, n = 1) => ({ language, segments: Array(n).fill({}) });
+  v.add(heard("cy")); // opening music heard as Welsh
+  assert.equal(v.lang, "", "one guess is not enough");
+  v.add(heard("zh")); v.add(heard("zh"));
+  assert.equal(v.lang, "", "two out of three is not enough");
+  v.add(heard("zh")); v.add(heard("zh", 0)); // a piece with no speech doesn't vote
+  assert.equal(v.lang, "zh");
+  assert.equal(v.best, "zh");
+  const chosen = new LanguageVote("ru");
+  chosen.add(heard("en")); chosen.add(heard("en")); chosen.add(heard("en"));
+  assert.equal(chosen.lang, "ru", "the user's choice always wins");
+});
+
+test("mono mix: films in 5.1 keep the centre (dialogue) channel", async () => {
+  const { mixWeights } = await import("../../assets/listen.js");
+  assert.deepEqual(mixWeights(2), [0.5, 0.5]);
+  assert.deepEqual(mixWeights(6), [0.2, 0.2, 0.6, 0, 0, 0]); // L R C LFE SL SR
+  assert.equal(mixWeights(8)[2], 0.6);
+});

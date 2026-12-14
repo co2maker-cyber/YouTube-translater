@@ -16,7 +16,8 @@
 
   <form id="form" class="controls">
     <input id="url" type="text" inputmode="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" required>
-    <select id="target" title="번역할 언어"></select>
+    <label class="lang-pick">말하는 언어 <select id="source" title="영상 속 사람들이 말하는 언어 (소리로 자막을 만들 때 씁니다)"><option value="">자동 감지</option></select></label>
+    <label class="lang-pick">→ 번역할 언어 <select id="target" title="번역할 언어"></select></label>
     <button id="go" type="submit">번역해서 보기</button>
     <button id="retranslate" type="button" title="저장된 번역을 지우고 AI로 처음부터 다시 번역합니다">🔄 새로 번역</button>
   </form>

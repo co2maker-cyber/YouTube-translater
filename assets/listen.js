@@ -62,12 +62,40 @@ export function quietCut(samples, rate = RATE, searchSec = 3) {
   return best;
 }
 
+// ------------------------------------------------------------- spoken language
+// Without a language picked by the user, Whisper guesses it for every piece. A film
+// often opens with music or credits, where the guess is wrong, so the language is
+// only settled once several pieces with speech agree.
+export class LanguageVote {
+  constructor(chosen = "") { this.chosen = chosen; this.counts = new Map(); this.total = 0; }
+  // Language to ask Whisper for ("" = let it guess).
+  get lang() {
+    if (this.chosen) return this.chosen;
+    for (const [l, n] of this.counts) if (n >= 3 && n >= this.total * 2 / 3) return l;
+    return "";
+  }
+  // Best answer so far, for showing and for machine translation.
+  get best() {
+    if (this.chosen) return this.chosen;
+    let best = "", most = 0;
+    for (const [l, n] of this.counts) if (n > most) { best = l; most = n; }
+    return best;
+  }
+  add(result) {
+    if (this.chosen || !result?.language || !result.segments?.length) return;
+    const l = String(result.language).split("-")[0];
+    this.counts.set(l, (this.counts.get(l) || 0) + 1);
+    this.total++;
+  }
+}
+
 // ------------------------------------------------------------- one chunk
 // waitMs: after "too many requests"; failWaitsMs: after a server error or a
 // dropped connection (the server sometimes fails one request and serves the next).
 export const LISTEN_RETRY = { tries: 3, waitMs: 15000, failWaitsMs: [3000, 10000, 25000] };
-export async function listenChunk(relayBase, { v, target, offset, samples, context = [], lang = "" }) {
-  const body = JSON.stringify({ v, target, offset, lang, context, audio: bytesToBase64(encodeWav(samples)) });
+// quality "file": a whole file is being done (not live), so the translation may take longer and be more careful.
+export async function listenChunk(relayBase, { v, target, offset, samples, context = [], lang = "", quality = "" }) {
+  const body = JSON.stringify({ v, target, offset, lang, context, quality, audio: bytesToBase64(encodeWav(samples)) });
   const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
   for (let attempt = 0, failed = 0; ; attempt++) {
     let r, data = null;
@@ -232,6 +260,15 @@ export async function openMp4Audio(file) {
   return null;
 }
 
+// How much of each channel goes into the mono mix. Films in 5.1/7.1 keep the
+// dialogue in the centre channel (Chrome gives the channels as L, R, C, LFE,
+// surrounds...): take it with a little of the front pair, and leave out the bass
+// and surround channels, where music and effects would bury the words.
+export function mixWeights(channels) {
+  if (channels >= 6) return Array.from({ length: channels }, (_, c) => (c === 2 ? 0.6 : c < 2 ? 0.2 : 0));
+  return Array(channels).fill(1 / channels);
+}
+
 // Decodes the MP4 audio track a window of the file at a time and yields 16 kHz
 // mono chunks of about a minute. Reading pauses while chunks wait to be sent.
 async function* mp4AudioChunks(file, { config, samples }) {
@@ -242,9 +279,11 @@ async function* mp4AudioChunks(file, { config, samples }) {
       try {
         const n = data.numberOfFrames, chs = data.numberOfChannels;
         const mono = new Float32Array(n), tmp = new Float32Array(n);
+        const weights = mixWeights(chs);
         for (let c = 0; c < chs; c++) {
+          if (!weights[c]) continue;
           data.copyTo(tmp, { planeIndex: c, format: "f32-planar" });
-          for (let i = 0; i < n; i++) mono[i] += tmp[i] / chs;
+          for (let i = 0; i < n; i++) mono[i] += tmp[i] * weights[c];
         }
         if (!resampler) { resampler = new Resampler(data.sampleRate); chunker = new Chunker(60, Math.max(0, data.timestamp / 1e6)); }
         ready.push(...chunker.push(resampler.push(mono)));
@@ -297,7 +336,7 @@ export async function fileAudioChunks(file) {
 // skipped (listed in `failed`) instead of stopping a two-hour film halfway.
 // opts.resume: an earlier, unfinished result for the same file: pieces it already
 // has are not sent again. onPartial(result) gets the result so far after each piece.
-export async function transcribeFile(relayBase, file, { v, target, resume = null }, onProgress, onPartial) {
+export async function transcribeFile(relayBase, file, { v, target, resume = null, source = "" }, onProgress, onPartial) {
   const { duration, chunks } = await fileAudioChunks(file);
   const it = chunks[Symbol.asyncIterator] ? chunks[Symbol.asyncIterator]() : chunks[Symbol.iterator]();
   const expected = Math.max(1, Math.ceil((duration || 60) / 60));
@@ -306,9 +345,11 @@ export async function transcribeFile(relayBase, file, { v, target, resume = null
   const kept = resume?.segments || []; // lines of the pieces done before
   const heard = [];
   const results = [], failed = [];
-  let next = 0, done = 0, lang = resume?.source_lang || "", notice = "", engine = resume?.engine || "none", fatal = null, exhausted = false;
+  const vote = new LanguageVote(source);
+  if (!source && resume?.source_lang) for (let i = 0; i < 3; i++) vote.add({ language: resume.source_lang, segments: [1] });
+  let next = 0, done = 0, notice = "", engine = resume?.engine || "none", fatal = null, exhausted = false;
   const snapshot = (finished) => ({
-    video_id: v, source_lang: lang || null, target_lang: target, engine, from: "audio",
+    video_id: v, source_lang: vote.best || null, source_choice: source || "auto", target_lang: target, engine, from: "audio",
     segments: [...kept, ...heard.flat()].sort((a, b) => a.start - b.start),
     notice: failed.length
       ? `${failed.length}개 구간(${failed.slice(0, 5).map((s) => formatClock(s)).join(", ")}${failed.length > 5 ? " 등" : ""})은 서버 오류로 인식하지 못했습니다. 같은 파일로 다시 누르면 그 구간만 다시 합니다.`
@@ -330,8 +371,8 @@ export async function transcribeFile(relayBase, file, { v, target, resume = null
       // Earlier piece's last lines (if already done) keep names and tone consistent.
       const context = (results[i - 1]?.segments || []).slice(-6).map((s) => s.text);
       try {
-        const r = await listenChunk(relayBase, { v, target, offset: chunk.offset, samples: chunk.samples, context, lang });
-        lang = lang || r.language || "";
+        const r = await listenChunk(relayBase, { v, target, offset: chunk.offset, samples: chunk.samples, context, lang: vote.lang, quality: "file" });
+        vote.add(r);
         if (r.notice) notice = r.notice;
         if (r.engine && r.engine !== "none") engine = r.engine;
         results[i] = { at, segments: r.segments };
@@ -388,7 +429,7 @@ export class LiveListener {
     // ScriptProcessor is deprecated but works everywhere getDisplayMedia audio does.
     this.proc = this.ctx.createScriptProcessor(4096, 1, 1);
     this.buf = []; this.bufLen = 0; this.chunkStart = null; this.lastTime = null;
-    this.context = []; this.lang = ""; this.queue = Promise.resolve(); this.pending = 0;
+    this.context = []; this.vote = new LanguageVote(this.o.source || ""); this.queue = Promise.resolve(); this.pending = 0;
     this.proc.onaudioprocess = (e) => this.onAudio(e.inputBuffer.getChannelData(0));
     src.connect(this.proc);
     this.proc.connect(this.ctx.destination); // required for onaudioprocess to fire; outputs silence
@@ -432,8 +473,8 @@ export class LiveListener {
     // One request at a time keeps the context (previous lines) in order.
     this.queue = this.queue.then(async () => {
       try {
-        const r = await listenChunk(this.o.relayBase, { v: this.o.v, target: this.o.target, offset, samples, context: this.context, lang: this.lang });
-        this.lang = this.lang || r.language || "";
+        const r = await listenChunk(this.o.relayBase, { v: this.o.v, target: this.o.target, offset, samples, context: this.context, lang: this.vote.lang });
+        this.vote.add(r);
         this.context = [...this.context, ...r.segments.map((s) => s.text)].slice(-6);
         this.o.onResult?.(r);
       } catch (e) {

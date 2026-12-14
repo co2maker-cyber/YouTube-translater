@@ -13,12 +13,19 @@ const state = {
   localFile: null,            // video file playing instead of YouTube
 };
 
+// Languages Whisper hears well enough to pick from (its own codes; Chinese is one entry).
+const SPOKEN = ["en", "zh", "yue", "ja", "ko", "ru", "es", "fr", "de", "it", "pt", "vi", "th", "id", "ar", "hi", "tr", "uk", "pl", "nl"];
+
 init();
 
 // ------------------------------------------------------------- setup
 async function init() {
   for (const [code, name] of Object.entries(engine.LANGUAGES)) $("target").add(new Option(`${koName(code) || name} (${code})`, code));
   $("target").value = localStorage.getItem("target") || "ko";
+  // Spoken language, for making subtitles from the sound (Whisper language codes).
+  for (const code of SPOKEN) $("source").add(new Option(`${koName(code) || code} (${code})`, code));
+  $("source").value = localStorage.getItem("source") || "";
+  $("source").addEventListener("change", () => localStorage.setItem("source", $("source").value));
 
   // Translations saved before the movie-style subtitles (old key names) are thrown away.
   Object.keys(localStorage).filter((k) => /^ytt:(ai|listen|file):/.test(k)).forEach((k) => localStorage.removeItem(k));
@@ -152,11 +159,13 @@ async function startLive() {
   if (!relay) return showError("음성 인식 서버(Cloudflare) 주소가 설정되어 있지 않습니다.");
   const videoId = state.videoId, target = $("target").value;
   const key = listenKey(videoId, target);
-  let result = readCache(key) || { video_id: videoId, source_lang: null, target_lang: target, engine: "none", segments: [], from: "audio" };
+  const saved = readCache(key);
+  let result = saved && (sameSource(saved) || !saved.segments?.length) ? saved
+    : { video_id: videoId, source_lang: null, source_choice: sourceChoice() || "auto", target_lang: target, engine: "none", segments: [], from: "audio" };
   // From now on the subtitles come from what is heard.
   showResult(result);
   const live = new listen.LiveListener({
-    relayBase: relay, v: videoId, target,
+    relayBase: relay, v: videoId, target, source: sourceChoice(),
     videoTime: () => state.player.getCurrentTime(),
     isPlaying: () => state.player.getPlayerState?.() === 1,
     onStatus: (msg) => { $("listen-status").textContent = msg; },
@@ -208,7 +217,7 @@ async function startMediaFile() {
     const key = listenKey(videoId, target);
     const before = readCache(key);
     const save = (r) => { writeCache(key, r); if (job === state.job) showResult(r); };
-    const result = await transcribeUntilDone(relay, f, { v: videoId, target, resume: before?.from === "audio" && before.complete === false ? before : null },
+    const result = await transcribeUntilDone(relay, f, { v: videoId, target, source: sourceChoice(), resume: before?.from === "audio" && before.complete === false && sameSource(before) ? before : null },
       job, save, "소리를 알아듣고 번역하는 중…");
     if (result.complete) notify("자막을 다 만들었습니다", `${f.name} · 자막 ${result.segments.length}줄`);
     else notify("자막 만들기가 일부 구간에서 멈췄습니다", result.notice || f.name);
@@ -477,7 +486,7 @@ function showResult(result) {
   renderTranscript();
   const names = { claude: "AI (Claude, 자연스러운 번역)", youtube: "YouTube 자동번역", google: "Google 번역", none: "번역 안 함 (같은 언어)" };
   const lang = (c) => (c ? `${koName(c) || c}` : "?");
-  $("meta").textContent = `${result.from === "audio" ? "소리 인식 · " : ""}원문 언어: ${lang(result.source_lang)} (자동 인식) → ${lang(result.target_lang)} · 번역: ${names[result.engine] || result.engine} · 자막 ${state.segments.length}줄${result.notice ? ` · ⚠ ${result.notice}` : ""}`;
+  $("meta").textContent = `${result.from === "audio" ? "소리 인식 · " : ""}원문 언어: ${lang(result.source_lang)} (${result.source_choice && result.source_choice !== "auto" ? "직접 고름" : "자동 인식"}) → ${lang(result.target_lang)} · 번역: ${names[result.engine] || result.engine} · 자막 ${state.segments.length}줄${result.notice ? ` · ⚠ ${result.notice}` : ""}`;
 }
 
 // ------------------------------------------------------------- player
@@ -563,15 +572,17 @@ async function startVideoFile() {
   loadLocalVideo(f);
   history.replaceState(null, "", location.pathname);
   const key = fileKey(f, target);
-  const cached = readCache(key);
-  // Finished before: show it. Stopped halfway (server error, daily limit): go on from there.
+  const saved = readCache(key);
+  // Made before with the same spoken-language choice: finished → show it; stopped
+  // halfway (server error, daily limit) → go on from there. Otherwise start over.
+  const cached = sameSource(saved) ? saved : null;
   if (cached?.segments?.length && cached.complete !== false) { showResult(cached); return; }
   if (cached?.segments?.length) showResult(cached);
   askNotify();
   setBusy(true, cached ? "멈췄던 곳부터 이어서 합니다…" : "파일의 소리를 읽는 중…");
   const save = (r) => { r.file_name = f.name; writeCache(key, r); if (job === state.job) showResult(r); };
   try {
-    const result = await transcribeUntilDone(relay, f, { v: "", target, resume: cached }, job, save, "소리를 알아듣고 번역하는 중…");
+    const result = await transcribeUntilDone(relay, f, { v: "", target, source: sourceChoice(), resume: cached }, job, save, "소리를 알아듣고 번역하는 중…");
     if (result.notice && job === state.job) showError(result.notice);
     if (result.complete) notify("자막을 다 만들었습니다", `${f.name} · 자막 ${result.segments.length}줄`);
     else notify("자막 만들기가 일부 구간에서 멈췄습니다", result.notice || f.name);
@@ -654,6 +665,11 @@ function filterTranscript() {
   const q = $("search").value.trim().toLowerCase();
   for (const li of $("transcript").children) li.classList.toggle("hidden", !!q && !li.textContent.toLowerCase().includes(q));
 }
+
+const sourceChoice = () => $("source").value || "";
+// A saved result counts only if it was made with the same spoken-language choice
+// (results from before this choice existed are made again).
+const sameSource = (r) => !!r && (r.source_choice || "") === (sourceChoice() || "auto");
 
 // ------------------------------------------------------------- notifications
 // Long jobs (a film's subtitles, burning them in) run while the user is elsewhere:
