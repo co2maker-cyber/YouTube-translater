@@ -62,6 +62,10 @@ export function quietCut(samples, rate = RATE, searchSec = 3) {
   return best;
 }
 
+// Results made from the sound before long stretches of talk were cut into
+// subtitle-sized pieces (v1.17) are made again.
+export const AUDIO_RESULT_VERSION = 2;
+
 // ------------------------------------------------------------- spoken language
 // Without a language picked by the user, Whisper guesses it for every piece. A film
 // often opens with music or credits, where the guess is wrong, so the language is
@@ -349,7 +353,7 @@ export async function transcribeFile(relayBase, file, { v, target, resume = null
   if (!source && resume?.source_lang) for (let i = 0; i < 3; i++) vote.add({ language: resume.source_lang, segments: [1] });
   let next = 0, done = 0, notice = "", engine = resume?.engine || "none", fatal = null, exhausted = false;
   const snapshot = (finished) => ({
-    video_id: v, source_lang: vote.best || null, source_choice: source || "auto", target_lang: target, engine, from: "audio",
+    video_id: v, source_lang: vote.best || null, source_choice: source || "auto", target_lang: target, engine, from: "audio", made: AUDIO_RESULT_VERSION,
     segments: [...kept, ...heard.flat()].sort((a, b) => a.start - b.start),
     notice: failed.length
       ? `${failed.length}개 구간(${failed.slice(0, 5).map((s) => formatClock(s)).join(", ")}${failed.length > 5 ? " 등" : ""})은 서버 오류로 인식하지 못했습니다. 같은 파일로 다시 누르면 그 구간만 다시 합니다.`

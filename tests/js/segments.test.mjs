@@ -1,0 +1,37 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { splitSegment, MAX_SEC } from "../../worker/segments.js";
+
+const words = (list) => list.map(([word, start, end]) => ({ word, start, end }));
+
+test("short segments stay as they are", () => {
+  assert.deepEqual(splitSegment({ start: 1, end: 3, text: " Привет! " }), [{ start: 1, end: 3, text: "Привет!" }]);
+});
+
+test("a 24-second segment is cut by its word timings at sentence ends", () => {
+  const seg = { start: 28.8, end: 52.4, text: "x".repeat(300), words: words([
+    [" Почему?", 28.8, 29.4], [" Потому", 29.6, 30.0], [" что", 30.0, 30.2], [" дорога", 30.2, 30.6], [" закрыта.", 30.6, 31.4],
+    [" Ты", 32.0, 32.2], [" всегда", 32.2, 32.6], [" так", 32.6, 32.8], [" говоришь.", 32.8, 33.6],
+    ...Array.from({ length: 40 }, (_, i) => [` слово${i}`, 34 + i * 0.45, 34.4 + i * 0.45]),
+  ]) };
+  const out = splitSegment(seg);
+  assert.ok(out.length >= 5, `cut into ${out.length}`);
+  assert.equal(out[0].text, "Почему? Потому что дорога закрыта.");
+  assert.equal(out[1].text, "Ты всегда так говоришь.");
+  for (const p of out) assert.ok(p.end - p.start <= MAX_SEC + 0.01, `${p.text} is ${p.end - p.start}s`);
+  assert.equal(out.at(-1).end, 34.4 + 39 * 0.45);
+});
+
+test("without word timings: cut at sentences, time shared by length", () => {
+  const out = splitSegment({ start: 0, end: 20, text: "Первое предложение здесь. Второе предложение чуть длиннее этого. Третье. Четвёртое предложение, тоже не короткое." });
+  assert.ok(out.length >= 3);
+  assert.equal(out[0].start, 0);
+  assert.ok(Math.abs(out.at(-1).end - 20) < 1e-9);
+  assert.ok(out.every((p, i) => i === 0 || Math.abs(p.start - out[i - 1].end) < 1e-9), "back to back");
+});
+
+test("Chinese words without spaces are joined without spaces", () => {
+  const seg = { start: 0, end: 12, text: "很长的一句话", words: words([["我们", 0, 0.5], ["今天", 0.5, 1], ["去", 1, 1.2], ["哪里？", 1.2, 2], ["不知道。", 2.5, 3.5], ...Array.from({ length: 12 }, (_, i) => ["字", 4 + i * 0.6, 4.5 + i * 0.6])]) };
+  const out = splitSegment(seg);
+  assert.equal(out[0].text, "我们今天去哪里？");
+});
