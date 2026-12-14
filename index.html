@@ -101,7 +101,7 @@
         <button id="burn" type="button">자막 입혀서 만들기</button>
         <button id="burn-cancel" type="button" hidden>취소</button>
         <a id="burn-link" class="burn-link" hidden>⬇ 영상 저장</a>
-        <span id="burn-status" class="hint">이 영상의 원본 파일(mp4 등)을 고르면, 지금 보이는 자막(표시 방식·글자 크기·싱크 그대로)을 입힌 영상을 만들어 저장합니다. 파일은 서버로 보내지 않습니다.</span>
+        <span id="burn-status" class="hint">이 영상의 원본 파일(mp4 등)을 고르면, 지금 보이는 자막(표시 방식·글자 크기·싱크 그대로)을 입힌 영상을 만들어 저장합니다. 크롬·엣지에서는 먼저 저장할 곳을 고르면 만들면서 바로 그 파일에 씁니다(긴 영화도 가능). 파일은 서버로 보내지 않습니다.</span>
       </div>
       <p id="meta" class="meta"></p>
     </section>
@@ -113,6 +113,13 @@
       <ol id="transcript" class="transcript"></ol>
     </aside>
   </main>
+
+  <footer class="site-footer">
+    <details id="versions">
+      <summary id="version-now"></summary>
+      <ol id="version-list"></ol>
+    </details>
+  </footer>
 
   <script src="assets/config.js"></script>
   <script type="module" src="assets/app.js"></script>
