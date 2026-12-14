@@ -20,7 +20,18 @@ export async function getCaptions(videoId, lang, tlang) {
   track = track || (lang && tracks.find((t) => t.code === lang));
   track = track || tracks.find((t) => !t.generated) || tracks[0];
 
-  const original = await fetchTimedText(track.baseUrl);
+  // Auto-generated captions are cut into lines every few seconds, often in the
+  // middle of a phrase. Their word timings (srv3) let the lines be cut again where
+  // the speaker or singer actually pauses. (Not with YouTube's own translation,
+  // which is matched to the original lines.)
+  let original = null;
+  if (track.generated && !tlang) {
+    try {
+      const lines = regroupWords(parseSrv3Words(await (await ytFetch(`${track.baseUrl}&fmt=srv3`)).text()));
+      if (lines.length) original = lines;
+    } catch { /* fall back to the plain lines */ }
+  }
+  original = original || (await fetchTimedText(track.baseUrl));
   let translated = null, translateError = null;
   if (tlang && tlang !== track.code) {
     if (!track.translatable) throw httpError(400, "YouTube 자동 번역을 지원하지 않는 자막입니다.");
@@ -80,6 +91,67 @@ async function fetchTimedText(url) {
     if (text) out.push({ start: parseFloat(m[1]), duration: parseFloat(m[2] || "0"), text });
   }
   return out;
+}
+
+// Words with their start times (seconds) from srv3 XML: <p t="ms" d="ms"><s t="offset ms">word</s>…</p>.
+export function parseSrv3Words(xml) {
+  const words = [];
+  const pRe = /<p\b([^>]*)>([\s\S]*?)<\/p>/g;
+  let p;
+  while ((p = pRe.exec(xml))) {
+    const t = Number(/\bt="(\d+)"/.exec(p[1])?.[1]);
+    const d = Number(/\bd="(\d+)"/.exec(p[1])?.[1] || 0);
+    if (!Number.isFinite(t)) continue;
+    const sRe = /<s\b([^>]*)>([\s\S]*?)<\/s>/g;
+    let s, n = 0;
+    while ((s = sRe.exec(p[2]))) {
+      const text = decodeEntities(s[2].replace(/<[^>]+>/g, "")).replace(/\s+/g, " ");
+      if (!text.trim()) continue;
+      const off = Number(/\bt="(\d+)"/.exec(s[1])?.[1] || 0);
+      words.push({ start: (t + off) / 1000, text, lineEnd: (t + d) / 1000 });
+      n++;
+    }
+    // A line without word timings: keep it as one "word".
+    if (!n) {
+      const text = decodeEntities(p[2].replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+      if (text) words.push({ start: t / 1000, text, lineEnd: (t + d) / 1000 });
+    }
+  }
+  return words.sort((a, b) => a.start - b.start);
+}
+
+// Cuts words into lines at pauses: a gap between words much longer than usual
+// for this video (singing is slower than talk, so "usual" is measured), and in
+// any case before a line runs past MAX_LINE_SEC or MAX_LINE_WORDS.
+const MAX_LINE_SEC = 6, MAX_LINE_WORDS = 14;
+export function regroupWords(words) {
+  if (words.length < 5) return [];
+  const gaps = words.slice(1).map((w, i) => w.start - words[i].start).filter((g) => g > 0).sort((a, b) => a - b);
+  const median = gaps[Math.floor(gaps.length / 2)] || 0.4;
+  const pause = Math.max(1.0, 2.5 * median);
+  const lines = [];
+  let cur = [];
+  const end = (i) => {
+    const w = words[i], next = words[i + 1];
+    const natural = w.start + Math.max(0.4, 1.5 * median);
+    return Math.min(next ? Math.max(w.start + 0.2, Math.min(next.start, natural)) : natural, Math.max(w.lineEnd || 0, w.start + 0.2));
+  };
+  const flush = (lastIndex) => {
+    if (!cur.length) return;
+    // The first word of each YouTube line comes without its leading space.
+    const cjk = /[\u3000-\u9fff\uac00-\ud7af]/;
+    const text = cur.reduce((t, w) => (t && !/\s$/.test(t) && !/^\s/.test(w.text) && !(cjk.test(t.at(-1)) && cjk.test(w.text[0])) ? `${t} ${w.text}` : t + w.text), "")
+      .replace(/\s+/g, " ").trim();
+    const start = cur[0].start;
+    if (text) lines.push({ start, duration: Math.round((end(lastIndex) - start) * 1000) / 1000, text });
+    cur = [];
+  };
+  words.forEach((w, i) => {
+    if (cur.length && (w.start - words[i - 1].start > pause || w.start - cur[0].start > MAX_LINE_SEC || cur.length >= MAX_LINE_WORDS)) flush(i - 1);
+    cur.push(cur.length ? w : { ...w, text: w.text.trimStart() });
+  });
+  flush(words.length - 1);
+  return lines;
 }
 
 async function ytFetch(url, init = {}) {

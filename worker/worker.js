@@ -76,7 +76,8 @@ export default {
 // (The Cache API above does nothing on *.workers.dev.)
 async function captionsFor(env, v, lang, tlang) {
   const kv = env.TRANSLATIONS;
-  const key = `cap1:${v}:${lang}:${tlang}`;
+  // cap2: auto-generated captions re-cut at pauses (v1.22).
+  const key = `cap2:${v}:${lang}:${tlang}`;
   const kept = kv && (await kv.get(key, "json").catch(() => null));
   if (kept) return kept;
   const body = await withRetry(() => getCaptions(v, lang, tlang));
@@ -101,9 +102,9 @@ async function handleTranslate(request, env, ctx, url) {
   const model = env.CLAUDE_MODEL || "claude-opus-5-5";
   const effort = env.CLAUDE_EFFORT || "medium";
   const kv = env.TRANSLATIONS;
-  // t3: movie-style cues, each a complete phrase in step with its own lines (v1.21).
+  // t4: movie-style cues on captions re-cut at pauses (v1.22).
   // Translations kept under older keys are no longer used.
-  const cacheKey = `t3:${model}:${v}:${target}`;
+  const cacheKey = `t4:${model}:${v}:${target}`;
   const fresh = url.searchParams.get("fresh") === "1"; // translate again, replacing the saved one
   const cached = !fresh && kv && (await kv.get(cacheKey, "json"));
   if (cached) return ndjson([{ type: "result", result: cached }], headers);
