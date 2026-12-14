@@ -55,3 +55,9 @@ test("silence rule: 'no speech' alone doesn't drop singing; loops are dropped", 
   // "song" fills a gap; a' and b' are the same moments the first listen already has.
   assert.deepEqual(fillGaps(main, extra).map((x) => x.text), ["a", "song", "b"]);
 });
+
+test("short segments take their words' own times (Whisper's segment edges are loose)", () => {
+  const out = splitSegment({ start: 9.2, end: 14.8, text: "Ты всегда так говоришь.", words: [
+    { word: " Ты", start: 10.1, end: 10.3 }, { word: " всегда", start: 10.3, end: 10.8 }, { word: " так", start: 10.8, end: 11.0 }, { word: " говоришь.", start: 11.0, end: 11.7 }] });
+  assert.deepEqual(out, [{ start: 10.1, end: 11.7, text: "Ты всегда так говоришь." }]);
+});

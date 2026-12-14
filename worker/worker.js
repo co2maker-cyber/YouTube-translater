@@ -101,8 +101,9 @@ async function handleTranslate(request, env, ctx, url) {
   const model = env.CLAUDE_MODEL || "claude-opus-5-5";
   const effort = env.CLAUDE_EFFORT || "medium";
   const kv = env.TRANSLATIONS;
-  // t2: movie-style cues. Translations kept under older keys are no longer used.
-  const cacheKey = `t2:${model}:${v}:${target}`;
+  // t3: movie-style cues, each a complete phrase in step with its own lines (v1.21).
+  // Translations kept under older keys are no longer used.
+  const cacheKey = `t3:${model}:${v}:${target}`;
   const fresh = url.searchParams.get("fresh") === "1"; // translate again, replacing the saved one
   const cached = !fresh && kv && (await kv.get(cacheKey, "json"));
   if (cached) return ndjson([{ type: "result", result: cached }], headers);

@@ -23,7 +23,9 @@ Cues (timing):
 - Make each cue one natural unit of speech, like a movie subtitle: a short sentence or a clear phrase. Join consecutive caption lines into one cue with "from" and "to" (inclusive ids) when they are pieces of the same short sentence. Use from = to for a line that stands on its own.
 - A cue covers at most 4 caption lines (or "max_lines_per_cue" when the request gives it) and about 6 seconds of speech. Split a long sentence into several cues at natural pause points instead of making one huge cue.
 - Cues must be in order, cover every id in "translate" exactly once, never overlap, and never include ids from "context_before" or "context_after" (those are for understanding only).
-- Each cue's text must match what is said during its lines. You may move a word or two between neighbouring cues so the target language's word order flows.
+- Each cue's text must say what is said during its own lines, no more and no less, so it is on screen exactly while those words are heard. Do not move words or meaning into a neighbouring cue.
+- Every cue must read as a complete, natural phrase on its own. Never end a cue on a dangling word that only makes sense with the next cue (e.g. "촛불을 켜면 내 앞엔" / "너의 사진이"). If the target language's word order can't be split where the lines split, join those lines into one cue instead, or rephrase each part so it stands on its own.
+- Songs: one sung line (one phrase of the melody) is one cue.
 
 How it should read:
 - Write what a native speaker would actually say in this scene. Match the tone: casual stays casual, a lecture stays clear, jokes stay funny, slang becomes natural slang. Never translate word for word; rephrase freely while keeping the meaning.
