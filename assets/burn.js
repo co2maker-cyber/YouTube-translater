@@ -5,6 +5,8 @@
 // Takes about as long as the video itself, and the tab must stay visible
 // (browsers slow down drawing in background tabs).
 
+import { remuxToSeekable } from "./remux.js";
+
 export const supported = () =>
   typeof MediaRecorder !== "undefined" && !!HTMLCanvasElement.prototype.captureStream && typeof AudioContext !== "undefined";
 
@@ -122,6 +124,21 @@ function roundRect(ctx, x, y, w, h, r) {
 // limited, or a long film would crash the tab.
 export const MEMORY_LIMIT = 1.5 * 1024 ** 3;
 
+// The recording goes first to a scratch file in the browser's own storage (OPFS),
+// then is rewritten into the chosen file as a regular, seekable MP4.
+async function scratchFile(bytesNeeded) {
+  try {
+    const root = await navigator.storage.getDirectory();
+    // Leftovers from a closed tab.
+    for await (const name of root.keys()) if (name.startsWith("burn-")) await root.removeEntry(name).catch(() => {});
+    const { quota = 0, usage = 0 } = (await navigator.storage.estimate?.()) || {};
+    if (quota && quota - usage < bytesNeeded * 1.1) return null;
+    const name = `burn-${Date.now()}.mp4`;
+    const handle = await root.getFileHandle(name, { create: true });
+    return { root, name, handle, writable: await handle.createWritable() };
+  } catch { return null; }
+}
+
 // Returns { promise, cancel }. promise resolves to { blob, ext } or, with
 // opts.sink (a FileSystemWritableFileStream), to { saved: true, size, ext }:
 // the recording is written to that file piece by piece instead of kept in memory.
@@ -150,7 +167,9 @@ export function burnSubtitles(file, opts) {
     const ctx = canvas.getContext("2d");
     const fps = 30;
     const videoBits = Math.min(8_000_000, Math.max(2_000_000, Math.round(w * h * fps * 0.1)));
-    if (!opts.sink && video.duration * (videoBits + 160_000) / 8 > MEMORY_LIMIT) {
+    const estimate = video.duration * (videoBits + 160_000) / 8;
+    // In memory an MP4 is held twice for a moment (recorded, then made seekable).
+    if (!opts.sink && estimate * (format[1] === "mp4" ? 2 : 1) > MEMORY_LIMIT) {
       URL.revokeObjectURL(url);
       throw new Error("영상이 길어서 브라우저 메모리에 담을 수 없습니다. PC의 크롬이나 엣지에서 하면 만들면서 바로 파일로 저장합니다.");
     }
@@ -165,13 +184,20 @@ export function burnSubtitles(file, opts) {
       videoBitsPerSecond: videoBits,
       audioBitsPerSecond: 160_000,
     });
+    const scratch = opts.sink && format[1] === "mp4" ? await scratchFile(estimate) : null;
+    const target = scratch ? scratch.writable : opts.sink;
+    const dropScratch = async () => {
+      if (!scratch) return;
+      await scratch.writable.abort?.().catch(() => {});
+      await scratch.root.removeEntry(scratch.name).catch(() => {});
+    };
     const chunks = [];
     let written = 0, writing = Promise.resolve(), writeError = null;
     recorder.ondataavailable = (e) => {
       if (!e.data.size) return;
-      if (!opts.sink) { chunks.push(e.data); return; }
+      if (!target) { chunks.push(e.data); return; }
       written += e.data.size;
-      writing = writing.then(() => opts.sink.write(e.data)).catch((err) => { writeError = writeError || err; });
+      writing = writing.then(() => target.write(e.data)).catch((err) => { writeError = writeError || err; });
     };
 
     let raf = 0;
@@ -217,10 +243,39 @@ export function burnSubtitles(file, opts) {
     await done;
     cleanup();
     await writing;
-    if (cancelled) throw Object.assign(new Error("취소했습니다."), { cancelled: true });
-    if (writeError) throw new Error(`파일에 쓰지 못했습니다: ${writeError.message}`);
-    if (opts.sink) { await opts.sink.close(); return { saved: true, size: written, ext: format[1] }; }
-    return { blob: new Blob(chunks, { type: format[0].split(";")[0] }), ext: format[1] };
+    if (cancelled) { await dropScratch(); throw Object.assign(new Error("취소했습니다."), { cancelled: true }); }
+    if (writeError) { await dropScratch(); throw new Error(`파일에 쓰지 못했습니다: ${writeError.message}`); }
+    if (opts.sink) {
+      let fixed = false;
+      if (scratch) {
+        await scratch.writable.close();
+        const recorded = await scratch.handle.getFile();
+        try {
+          written = await remuxToSeekable(recorded, opts.sink, opts.onFixProgress);
+          fixed = true;
+        } catch {
+          // Couldn't rewrite it: save the recording as it is (plays, but can't be skipped through).
+          await opts.sink.truncate(0);
+          await opts.sink.seek?.(0);
+          for (let o = 0; o < recorded.size; o += 8 * 1024 * 1024) await opts.sink.write(recorded.slice(o, o + 8 * 1024 * 1024));
+          written = recorded.size;
+        }
+        await scratch.root.removeEntry(scratch.name).catch(() => {});
+      }
+      await opts.sink.close();
+      return { saved: true, size: written, ext: format[1], fixed };
+    }
+    let blob = new Blob(chunks, { type: format[0].split(";")[0] });
+    let fixed = false;
+    if (format[1] === "mp4") {
+      try {
+        const parts = [];
+        await remuxToSeekable(blob, { write: async (d) => parts.push(d) }, opts.onFixProgress);
+        blob = new Blob(parts, { type: "video/mp4" });
+        fixed = true;
+      } catch { /* keep the recording as it is */ }
+    }
+    return { blob, ext: format[1], fixed };
   })();
   return {
     promise,

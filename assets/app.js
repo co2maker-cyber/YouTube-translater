@@ -2,6 +2,7 @@ import * as engine from "./engine.js";
 import * as listen from "./listen.js";
 import * as burn from "./burn.js";
 import { VERSIONS } from "./version.js";
+import { needsRemux, remuxToSeekable } from "./remux.js";
 
 const $ = (id) => document.getElementById(id);
 const CFG = window.APP_CONFIG || {};
@@ -261,15 +262,17 @@ async function startBurn() {
       const left = p > 0.02 ? el / p - el : null;
       status(`만드는 중… ${Math.round(p * 100)}%${left != null ? ` · 남은 시간 약 ${engine.formatDuration(left)}` : ""} · 이 탭을 띄워 둔 채 기다려 주세요.`);
     },
+    onFixProgress: (p) => status(`녹화 끝. 넘기기가 되도록 파일을 정리하는 중… ${Math.round(p * 100)}%`),
     onHidden: (hidden) => {
       if (hidden) { document.title = "⏸ 영상 만들기 일시정지"; notify("자막 입힌 영상 만들기가 일시정지됐습니다", "이 탭이 화면에서 가려졌습니다. 탭을 다시 띄우면 이어서 만듭니다."); }
       else document.title = BASE_TITLE;
     },
   });
   try {
-    const { blob, ext, saved, size } = await burning.promise;
+    const { blob, ext, saved, size, fixed } = await burning.promise;
+    const fixNote = fixed === false && ext === "mp4" ? " (넘기기용 정리는 하지 못했습니다. 아래 '넘기기 되게 고치기'를 써 보세요.)" : "";
     if (saved) {
-      status(`다 만들어서 고른 곳에 저장했습니다 (${(size / 1048576).toFixed(1)}MB, ${ext.toUpperCase()}).`);
+      status(`다 만들어서 고른 곳에 저장했습니다 (${(size / 1048576).toFixed(1)}MB, ${ext.toUpperCase()}).${fixNote}`);
       notify("자막 입힌 영상을 다 만들었습니다", `${name} · ${(size / 1048576).toFixed(1)}MB`);
     } else {
       const a = $("burn-link");
@@ -277,7 +280,7 @@ async function startBurn() {
       a.href = URL.createObjectURL(blob);
       a.download = name.replace(/\.[^.]+$/, `.${ext}`);
       a.hidden = false;
-      status(`다 만들었습니다 (${(blob.size / 1048576).toFixed(1)}MB, ${ext.toUpperCase()}). '영상 저장'을 누르세요.`);
+      status(`다 만들었습니다 (${(blob.size / 1048576).toFixed(1)}MB, ${ext.toUpperCase()}). '영상 저장'을 누르세요.${fixNote}`);
       notify("자막 입힌 영상을 다 만들었습니다", "'영상 저장'을 누르세요.");
     }
   } catch (e) {
@@ -292,6 +295,44 @@ async function startBurn() {
   }
 }
 $("burn-cancel").addEventListener("click", () => burning?.cancel());
+
+// Older recordings (fragmented MP4) show no length and can't be skipped through
+// in desktop players: rewrite one as a regular MP4, without recording it again.
+async function startFix() {
+  const f = $("fix-file").files[0];
+  const status = (t) => { $("fix-status").textContent = t; };
+  if (!f) return status("고칠 영상 파일을 고르세요.");
+  if (!(await needsRemux(f))) return status("이 파일은 고칠 필요가 없거나, 고칠 수 있는 MP4가 아닙니다 (WebM은 아직 못 고칩니다).");
+  const name = f.name.replace(/(\.[^.]+)?$/, ".넘기기.mp4");
+  let sink = null;
+  if (window.showSaveFilePicker) {
+    try {
+      sink = await (await window.showSaveFilePicker({ suggestedName: name, types: [{ description: "영상", accept: { "video/mp4": [".mp4"] } }] })).createWritable();
+    } catch (e) { if (e.name === "AbortError") return status("저장할 곳을 고르지 않아 취소했습니다."); }
+  } else if (f.size > MEMORY_FIX_LIMIT) {
+    return status("이 브라우저에서는 큰 파일을 고칠 수 없습니다. PC의 크롬이나 엣지를 써 주세요.");
+  }
+  $("fix-go").disabled = true;
+  try {
+    const parts = [];
+    const out = sink || { write: async (d) => parts.push(d) };
+    const size = await remuxToSeekable(f, out, (p) => status(`고치는 중… ${Math.round(p * 100)}%`));
+    if (sink) { await sink.close(); status(`다 고쳤습니다 (${(size / 1048576).toFixed(1)}MB). 이제 길이가 나오고 넘기기가 됩니다.`); }
+    else {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob(parts, { type: "video/mp4" })); a.download = name; a.click();
+      status("다 고쳤습니다. 내려받은 파일을 여세요.");
+    }
+    notify("영상을 다 고쳤습니다", name);
+  } catch (e) {
+    await sink?.abort().catch(() => {});
+    status(`고치지 못했습니다: ${e.message}`);
+  } finally {
+    $("fix-go").disabled = false;
+  }
+}
+const MEMORY_FIX_LIMIT = 700 * 1024 * 1024;
+$("fix-go").addEventListener("click", startFix);
 
 // Where the Cloudflare caption relay lives: the same site when it is served by the
 // Worker (*.workers.dev), otherwise (GitHub Pages) the address in config.js.

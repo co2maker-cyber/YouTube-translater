@@ -142,3 +142,6 @@ body.no-scroll { overflow: hidden; }
 .stage.covered .overlay { bottom: calc(var(--cover-bottom, 4%) + var(--cover-h, 16%) / 2); transform: translateY(50%); z-index: 2; }
 .cover-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; color: var(--muted); font-size: 14px; }
 .cover-bar .hint { flex-basis: 100%; margin: 0; }
+.fix-box { flex-basis: 100%; font-size: 13px; color: var(--muted); }
+.fix-box summary { cursor: pointer; }
+.fix-box input, .fix-box button { margin: 6px 6px 0 0; }
