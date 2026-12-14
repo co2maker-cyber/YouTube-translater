@@ -23,7 +23,7 @@
 import { getCaptions } from "../scripts/youtube.mjs";
 import { LANGUAGES } from "../assets/engine.js";
 import { ClaudeError, makeClient, translateWithClaude } from "./claude.js";
-import { splitSegment } from "./segments.js";
+import { isMadeUp, splitSegment, wordsIn } from "./segments.js";
 import { MAX_CHUNK_SECONDS, MAX_LINES, RETRY, WHISPER_MODEL } from "./settings.js";
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -207,22 +207,35 @@ async function handleListen(request, env) {
   if (kv) await kv.put(dayKey, String(Math.round(usedSec + seconds)), { expirationTtl: 2 * DAY });
 
   const before = (Array.isArray(context) ? context : []).slice(-6).map((t) => String(t).slice(0, 300));
-  let asr;
+  const recognize = (vad) => env.AI.run(WHISPER_MODEL, {
+    audio,
+    // The voice filter skips music and silence, which Whisper would otherwise fill
+    // with made-up text, but it also throws away singing.
+    vad_filter: vad,
+    condition_on_previous_text: false,
+    ...(lang ? { language: base(lang) } : {}),
+    ...(before.length ? { initial_prompt: before.join(" ").slice(-500) } : {}),
+  });
+  const keep = (res, maxNoSpeech) => (res?.segments || [])
+    .filter((s) => (s.text || "").trim() && !(s.no_speech_prob > maxNoSpeech))
+    .flatMap(splitSegment) // long stretches of talk (songs especially) become subtitle-sized pieces
+    .filter((s) => !isMadeUp(s.text));
+  let asr, heard;
   try {
-    asr = await env.AI.run(WHISPER_MODEL, {
-      audio,
-      vad_filter: true, // skip music and silence, which Whisper would otherwise fill with made-up text
-      condition_on_previous_text: false,
-      ...(lang ? { language: base(lang) } : {}),
-      ...(before.length ? { initial_prompt: before.join(" ").slice(-500) } : {}),
-    });
+    asr = await recognize(true);
+    heard = keep(asr, 0.6);
+    // Hardly any words in a long piece: maybe it was singing. Listen once more without the filter.
+    if (seconds >= 20 && wordsIn(heard) < seconds / 4) {
+      if (kv) await kv.put(dayKey, String(Math.round(usedSec + 2 * seconds)), { expirationTtl: 2 * DAY });
+      const again = await recognize(false).catch(() => null);
+      const heardAgain = keep(again, 0.8);
+      if (wordsIn(heardAgain) > wordsIn(heard)) { asr = again; heard = heardAgain; }
+    }
   } catch (e) {
     return json({ error: `음성 인식에 실패했습니다: ${e.message || e}`, code: "asr" }, 502, headers);
   }
   const language = asr?.transcription_info?.language || lang || null;
-  let segments = (asr?.segments || [])
-    .filter((s) => (s.text || "").trim() && !(s.no_speech_prob > 0.6))
-    .flatMap(splitSegment) // long stretches of talk (songs especially) become subtitle-sized pieces
+  let segments = heard
     .map((s) => ({
       start: Math.round((Number(offset) + s.start) * 100) / 100,
       duration: Math.max(0.3, Math.round((s.end - s.start) * 100) / 100),

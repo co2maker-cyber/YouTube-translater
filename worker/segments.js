@@ -76,3 +76,22 @@ function byText(start, end, text) {
   }
   return out;
 }
+
+// Lines Whisper makes up over music or silence: credits and sign-offs that were
+// common in the subtitles it learned from. They are never what was said.
+const MADE_UP = [
+  /субтитр/i, /продолжение следует/i, /DimaTorzok/i, /amara\.org/i,
+  /subtitles? (by|made|created|edited)/i, /thanks? (you )?for watching/i, /please subscribe/i,
+  /sous-titr/i, /untertitel/i, /napisy/i, /字幕(由|制作|製作|提供)/, /ご視聴ありがとうございました/,
+  /시청해\s*주셔서\s*감사합니다/, /구독과\s*좋아요/, /MBC\s*뉴스/,
+];
+export const isMadeUp = (text) => MADE_UP.some((re) => re.test(String(text || "")));
+
+// Rough amount of words heard (CJK: two characters ≈ one word).
+export function wordsIn(segments) {
+  return segments.reduce((n, s) => {
+    const t = String(s.text || "");
+    const cjk = (t.match(/[　-鿿가-힯]/g) || []).length;
+    return n + t.replace(/[　-鿿가-힯]/g, " ").split(/\s+/).filter(Boolean).length + cjk / 2;
+  }, 0);
+}

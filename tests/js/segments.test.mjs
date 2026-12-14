@@ -35,3 +35,9 @@ test("Chinese words without spaces are joined without spaces", () => {
   const out = splitSegment(seg);
   assert.equal(out[0].text, "我们今天去哪里？");
 });
+
+test("made-up credit lines are recognised", async () => {
+  const { isMadeUp } = await import("../../worker/segments.js");
+  for (const t of ["Субтитры сделал DimaTorzok", "Редактор субтитров А.Семкин", "Thanks for watching!", "시청해 주셔서 감사합니다", "字幕由Amara.org社区提供"]) assert.ok(isMadeUp(t), t);
+  for (const t of ["Прощай навеки", "Я грущу", "Thanks for coming", "감사합니다"]) assert.ok(!isMadeUp(t), t);
+});
