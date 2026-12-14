@@ -59,7 +59,7 @@ export default {
     if (hit) return withHeaders(hit, headers);
 
     try {
-      const body = await withRetry(() => getCaptions(v, lang, tlang));
+      const body = await captionsFor(env, v, lang, tlang);
       const res = json(body, 200, { "Cache-Control": "public, max-age=21600" });
       if (cache) ctx?.waitUntil?.(cache.put(key, res.clone()));
       return withHeaders(res, headers);
@@ -68,6 +68,21 @@ export default {
     }
   },
 };
+
+// ------------------------------------------------------------- captions, kept
+// YouTube turns away some requests from Cloudflare and lets others through, so
+// captions fetched once are kept in KV for a week: a later translation (or a
+// visitor) doesn't depend on YouTube letting that particular request through.
+// (The Cache API above does nothing on *.workers.dev.)
+async function captionsFor(env, v, lang, tlang) {
+  const kv = env.TRANSLATIONS;
+  const key = `cap1:${v}:${lang}:${tlang}`;
+  const kept = kv && (await kv.get(key, "json").catch(() => null));
+  if (kept) return kept;
+  const body = await withRetry(() => getCaptions(v, lang, tlang));
+  if (kv) await kv.put(key, JSON.stringify(body), { expirationTtl: 7 * 86400 }).catch(() => {});
+  return body;
+}
 
 // ------------------------------------------------------------- Claude translation
 const DAY = 86400;
@@ -115,7 +130,7 @@ async function handleTranslate(request, env, ctx, url) {
   const work = (async () => {
     try {
       await send({ type: "status", message: "자막을 가져오는 중…" });
-      const data = await withRetry(() => getCaptions(v, "", "")).catch((e) => { throw Object.assign(e, { code: "captions" }); });
+      const data = await captionsFor(env, v, "", "").catch((e) => { throw Object.assign(e, { code: "captions" }); });
       let segments = data.segments.map(({ start, duration, text }) => ({ start, duration, text, translation: "" }));
       if (segments.length > MAX_LINES) throw new ClaudeError(`영상이 너무 깁니다(자막 ${segments.length}줄). AI 번역은 ${MAX_LINES}줄까지 합니다.`, 413, "too_long_video");
       let used = "claude";

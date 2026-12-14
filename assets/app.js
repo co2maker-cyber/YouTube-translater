@@ -425,11 +425,29 @@ async function runBrowser(url, target, useFile, job, fresh = false) {
     if (relay) {
       loadVideo(videoId); // watch while translating
       try {
-        const result = await engine.translateWithAI(relay, videoId, target, (ev) => {
+        const onEvent = (ev) => {
           if (job !== state.job) return;
           if (ev.type === "status") setBusy(true, ev.message);
           if (ev.type === "progress") setBusy(true, `AI가 영화 자막처럼 번역하는 중… (${ev.done}/${ev.total})`, 0.05 + 0.95 * ev.done / ev.total);
-        }, { fresh });
+        };
+        let result;
+        try {
+          result = await engine.translateWithAI(relay, videoId, target, onEvent, { fresh });
+        } catch (e) {
+          // YouTube turned the server away this time. It lets some requests through:
+          // try just the captions a few times (the server keeps them once it has
+          // them), then translate again.
+          if (e.code !== "captions") throw e;
+          const getCaptions = engine.relayCaptions(relay);
+          let got = false;
+          for (let i = 0; i < 6 && !got && job === state.job; i++) {
+            setBusy(true, `YouTube가 자막 요청을 막아서 다시 시도하는 중… (${i + 1}/6)`);
+            await new Promise((ok) => setTimeout(ok, 2000 + i * 3000));
+            got = await getCaptions(videoId).then(() => true, () => false);
+          }
+          if (!got) throw e;
+          result = await engine.translateWithAI(relay, videoId, target, onEvent, { fresh });
+        }
         writeCache(aiKey, result);
         return result;
       } catch (e) {
