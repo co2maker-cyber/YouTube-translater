@@ -89,10 +89,69 @@ export async function listenChunk(relayBase, { v, target, offset, samples, conte
 }
 
 // ------------------------------------------------------------- uploaded file
+// Long files (a whole film) must never be decoded in one go: the browser would
+// hold the entire soundtrack at full quality (about 1.4 GB per hour) and the tab
+// runs out of memory. MP4/MOV/M4A files are read a few MB at a time and decoded
+// piece by piece (WebCodecs); only ~2 minutes of 16 kHz audio is kept at once.
+// Other formats still need the one-shot decoder, so they are limited in length.
+const ONE_SHOT_MAX_MIN = 30;
+const PIECE = 4 * 1024 * 1024;
+
+// Streaming version of resample(): keeps the leftover input between calls.
+export class Resampler {
+  constructor(fromRate, toRate = RATE) { this.ratio = fromRate / toRate; this.buf = new Float32Array(0); this.base = 0; this.n = 0; }
+  push(x) {
+    const buf = new Float32Array(this.buf.length + x.length);
+    buf.set(this.buf); buf.set(x, this.buf.length);
+    const out = new Float32Array(Math.ceil(buf.length / this.ratio) + 1);
+    let k = 0;
+    for (;;) {
+      const a = Math.floor(this.n * this.ratio) - this.base, b = Math.floor((this.n + 1) * this.ratio) - this.base;
+      if (b > buf.length) break;
+      let sum = 0;
+      for (let j = a; j < b; j++) sum += buf[j];
+      out[k++] = b > a ? sum / (b - a) : buf[a] || 0;
+      this.n++;
+    }
+    const drop = Math.floor(this.n * this.ratio) - this.base;
+    this.buf = buf.slice(drop); this.base += drop;
+    return out.subarray(0, k);
+  }
+}
+
+// Streaming version of splitChunks(): collects 16 kHz audio and hands out
+// chunks of up to `seconds`, cut at a quiet moment.
+export class Chunker {
+  constructor(seconds = 60, offset = 0) { this.max = seconds * RATE; this.parts = []; this.len = 0; this.offset = offset; }
+  push(x) {
+    if (x.length) { this.parts.push(x); this.len += x.length; }
+    const out = [];
+    while (this.len >= this.max) {
+      const all = this.join();
+      let end = quietCut(all.subarray(0, this.max));
+      if (end <= 0) end = this.max;
+      out.push({ offset: this.offset, samples: all.slice(0, end) });
+      this.offset += end / RATE;
+      const rest = all.slice(end);
+      this.parts = rest.length ? [rest] : []; this.len = rest.length;
+    }
+    return out;
+  }
+  end() { return this.len ? [{ offset: this.offset, samples: this.join() }] : []; }
+  join() {
+    if (this.parts.length === 1) return this.parts[0];
+    const all = new Float32Array(this.len);
+    let o = 0;
+    for (const p of this.parts) { all.set(p, o); o += p.length; }
+    this.parts = [all];
+    return all;
+  }
+}
+
 export async function decodeFile(file) {
   if (file.size > 500 * 1024 * 1024) throw new Error("파일이 너무 큽니다 (최대 500MB).");
   const buf = await file.arrayBuffer();
-  // Decoding in a 16 kHz context resamples for us and keeps memory small.
+  // Decoding in a 16 kHz context resamples for us.
   const ctx = new OfflineAudioContext(1, 1, RATE);
   let audio;
   try { audio = await ctx.decodeAudioData(buf); }
@@ -119,26 +178,139 @@ export function splitChunks(samples, seconds = 60) {
   return chunks;
 }
 
-export async function transcribeFile(relayBase, file, { v, target }, onProgress) {
+// Length of a media file in seconds, read by the browser's player (no decoding).
+function mediaDuration(file) {
+  return new Promise((ok) => {
+    const el = document.createElement("video");
+    const url = URL.createObjectURL(file);
+    const done = (d) => { URL.revokeObjectURL(url); el.removeAttribute("src"); ok(Number.isFinite(d) ? d : null); };
+    el.preload = "metadata";
+    el.onloadedmetadata = () => done(el.duration);
+    el.onerror = () => done(null);
+    el.src = url;
+  });
+}
+
+// Reads the MP4 index (moov) and finds the first audio track the browser can decode.
+// Returns null when the file isn't MP4 or its sound needs the one-shot decoder.
+export async function openMp4Audio(file) {
+  if (typeof AudioDecoder === "undefined") return null;
+  const head = new Uint8Array(await file.slice(4, 8).arrayBuffer());
+  if (String.fromCharCode(...head) !== "ftyp") return null;
+  const { createFile, MP4BoxBuffer } = await import("./vendor/mp4box/mp4box.all.mjs");
+  const mp4 = createFile(false); // index only: the media data itself is not kept
+  let info = null, failed = false;
+  mp4.onReady = (i) => { info = i; };
+  mp4.onError = () => { failed = true; };
+  let pos = 0;
+  // Fragmented files list their samples all through the file, so read to the end.
+  while (!failed && pos < file.size && (!info || info.isFragmented)) {
+    const ab = await file.slice(pos, pos + PIECE).arrayBuffer();
+    const next = mp4.appendBuffer(MP4BoxBuffer.fromArrayBuffer(ab, pos));
+    pos = typeof next === "number" && next > pos ? next : pos + ab.byteLength;
+  }
+  if (!info || failed) return null;
+  for (const t of info.audioTracks || []) {
+    const trak = mp4.getTrackById(t.id);
+    const entry = trak?.mdia?.minf?.stbl?.stsd?.entries?.[0];
+    let codec = t.codec;
+    if (/^mp4a\.(6b|69)$/i.test(codec)) codec = "mp3";
+    if (/^opus$/i.test(codec) || /^Opus$/.test(entry?.type)) codec = "opus";
+    const config = { codec, sampleRate: t.audio?.sample_rate || entry?.getSampleRate?.(), numberOfChannels: t.audio?.channel_count || entry?.getChannelCount?.() };
+    const dsi = entry?.esds?.esd?.findDescriptor?.(4)?.findDescriptor?.(5)?.data;
+    if (dsi) config.description = new Uint8Array(dsi);
+    let ok = false;
+    try { ok = (await AudioDecoder.isConfigSupported(config)).supported; } catch { ok = false; }
+    const samples = trak.samples || [];
+    if (ok && samples.length) return { config, samples, duration: t.duration / t.timescale };
+  }
+  return null;
+}
+
+// Decodes the MP4 audio track a window of the file at a time and yields 16 kHz
+// mono chunks of about a minute. Reading pauses while chunks wait to be sent.
+async function* mp4AudioChunks(file, { config, samples }) {
+  const ready = [], toMono = [];
+  let resampler = null, chunker = null, error = null, wake = null;
+  const decoder = new AudioDecoder({
+    output: (data) => {
+      try {
+        const n = data.numberOfFrames, chs = data.numberOfChannels;
+        const mono = new Float32Array(n), tmp = new Float32Array(n);
+        for (let c = 0; c < chs; c++) {
+          data.copyTo(tmp, { planeIndex: c, format: "f32-planar" });
+          for (let i = 0; i < n; i++) mono[i] += tmp[i] / chs;
+        }
+        if (!resampler) { resampler = new Resampler(data.sampleRate); chunker = new Chunker(60, Math.max(0, data.timestamp / 1e6)); }
+        ready.push(...chunker.push(resampler.push(mono)));
+      } catch (e) { error = e; } finally { data.close(); wake?.(); }
+    },
+    error: (e) => { error = e; wake?.(); },
+  });
+  decoder.configure(config);
+  const waitDequeue = () => new Promise((ok) => { wake = ok; decoder.addEventListener("dequeue", ok, { once: true }); });
+  let i = 0;
+  while (i < samples.length) {
+    while (ready.length) yield ready.shift();
+    if (error) throw error;
+    // One read covers every next sample within a few MB of the file.
+    const from = samples[i].offset;
+    let j = i;
+    while (j < samples.length && samples[j].offset >= from && samples[j].offset + samples[j].size - from <= PIECE) j++;
+    if (j === i) j = i + 1;
+    const to = Math.max(...samples.slice(i, j).map((s) => s.offset + s.size));
+    const bytes = new Uint8Array(await file.slice(from, to).arrayBuffer());
+    for (; i < j; i++) {
+      const s = samples[i];
+      decoder.decode(new EncodedAudioChunk({
+        type: "key", timestamp: Math.round(s.cts * 1e6 / s.timescale), duration: Math.round(s.duration * 1e6 / s.timescale),
+        data: bytes.subarray(s.offset - from, s.offset - from + s.size),
+      }));
+    }
+    while (decoder.decodeQueueSize > 64 && !error) await waitDequeue();
+  }
+  await decoder.flush();
+  decoder.close();
+  if (error) throw error;
+  if (chunker) ready.push(...chunker.end());
+  while (ready.length) yield ready.shift();
+}
+
+// { duration (seconds or null), chunks: async iterable of {offset, samples} }
+export async function fileAudioChunks(file) {
+  const mp4 = await openMp4Audio(file).catch(() => null);
+  if (mp4) return { duration: mp4.duration || (await mediaDuration(file)), chunks: mp4AudioChunks(file, mp4) };
+  const duration = await mediaDuration(file);
+  if (duration && duration > ONE_SHOT_MAX_MIN * 60) {
+    throw new Error(`이 형식의 파일은 한 번에 통째로 풀어야 해서, ${ONE_SHOT_MAX_MIN}분이 넘으면 브라우저 메모리가 모자랍니다. 긴 영상은 MP4(또는 M4A) 파일로 올리거나 ${ONE_SHOT_MAX_MIN}분 이하로 나눠 주세요.`);
+  }
   const samples = await decodeFile(file);
-  const chunks = splitChunks(samples);
-  const results = new Array(chunks.length);
+  return { duration: samples.length / RATE, chunks: splitChunks(samples) };
+}
+
+export async function transcribeFile(relayBase, file, { v, target }, onProgress) {
+  const { duration, chunks } = await fileAudioChunks(file);
+  const it = chunks[Symbol.asyncIterator] ? chunks[Symbol.asyncIterator]() : chunks[Symbol.iterator]();
+  const expected = Math.max(1, Math.ceil((duration || 60) / 60));
+  const results = [];
   let next = 0, done = 0, lang = "", notice = "", engine = "none";
   const work = async () => {
-    while (next < chunks.length) {
+    for (;;) {
       const i = next++;
+      const { value: chunk, done: end } = await it.next();
+      if (end) return;
       // Earlier chunk's last lines (if already done) keep names and tone consistent.
       const context = (results[i - 1]?.segments || []).slice(-6).map((s) => s.text);
-      const r = await listenChunk(relayBase, { v, target, offset: chunks[i].offset, samples: chunks[i].samples, context, lang });
+      const r = await listenChunk(relayBase, { v, target, offset: chunk.offset, samples: chunk.samples, context, lang });
       lang = lang || r.language || "";
       if (r.notice) notice = r.notice;
       if (r.engine && r.engine !== "none") engine = r.engine;
       results[i] = r;
-      onProgress?.(++done, chunks.length);
+      onProgress?.(++done, Math.max(expected, done));
     }
   };
   await Promise.all([work(), work()]);
-  const segments = results.flatMap((r) => r.segments);
+  const segments = results.filter(Boolean).flatMap((r) => r.segments).sort((a, b) => a.start - b.start);
   if (!segments.length) throw new Error("파일에서 말소리를 찾지 못했습니다.");
   return { video_id: v, source_lang: lang || null, target_lang: target, engine, segments, notice, from: "audio" };
 }

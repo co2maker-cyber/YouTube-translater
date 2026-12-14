@@ -51,3 +51,23 @@ test("listenChunk sends WAV, retries when rate limited, machine-translates witho
   assert.equal(r.engine, "google");
   assert.equal(r.segments[0].translation, "G:hello there");
 });
+
+test("streaming resampler and chunker match the one-shot versions", async () => {
+  const { Resampler, Chunker } = await import("../../assets/listen.js");
+  const src = new Float32Array(48000 * 5).map((_, i) => Math.sin(i / 7));
+  const whole = resample(src, 44100);
+  const r = new Resampler(44100);
+  const pieces = [];
+  for (let i = 0; i < src.length; i += 1024) pieces.push(r.push(src.subarray(i, i + 1024)));
+  const joined = Float32Array.from(pieces.flatMap((p) => [...p]));
+  assert.ok(Math.abs(joined.length - whole.length) <= 1, "at most one sample apart at the very end");
+  assert.ok(whole.every((v, i) => Math.abs(v - joined[i]) < 1e-6));
+
+  const long = new Float32Array(RATE * 150).map((_, i) => (Math.floor(i / RATE) % 7 < 5 ? Math.sin(i / 3) : 0));
+  const c = new Chunker(60);
+  const streamed = [];
+  for (let i = 0; i < long.length; i += 5000) streamed.push(...c.push(long.subarray(i, i + 5000)));
+  streamed.push(...c.end());
+  const oneShot = splitChunks(long, 60);
+  assert.deepEqual(streamed.map((x) => [+x.offset.toFixed(3), x.samples.length]), oneShot.map((x) => [+x.offset.toFixed(3), x.samples.length]));
+});

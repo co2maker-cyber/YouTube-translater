@@ -94,8 +94,14 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-// Returns { promise, cancel }. promise resolves to { blob, ext }.
-// opts: segments (with start/end), mode, size, offset (sync seconds), onProgress(0..1)
+// Recording kept in memory (when it can't be written to disk as it goes) is
+// limited, or a long film would crash the tab.
+export const MEMORY_LIMIT = 1.5 * 1024 ** 3;
+
+// Returns { promise, cancel }. promise resolves to { blob, ext } or, with
+// opts.sink (a FileSystemWritableFileStream), to { saved: true, size, ext }:
+// the recording is written to that file piece by piece instead of kept in memory.
+// opts: segments (with start/end), mode, size, offset (sync seconds), onProgress(0..1), sink
 export function burnSubtitles(file, opts) {
   let cancelled = false, cleanup = () => {};
   const promise = (async () => {
@@ -118,20 +124,31 @@ export function burnSubtitles(file, opts) {
     const canvas = document.createElement("canvas");
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext("2d");
+    const fps = 30;
+    const videoBits = Math.min(8_000_000, Math.max(2_000_000, Math.round(w * h * fps * 0.1)));
+    if (!opts.sink && video.duration * (videoBits + 160_000) / 8 > MEMORY_LIMIT) {
+      URL.revokeObjectURL(url);
+      throw new Error("영상이 길어서 브라우저 메모리에 담을 수 없습니다. PC의 크롬이나 엣지에서 하면 만들면서 바로 파일로 저장합니다.");
+    }
 
     // The video's sound goes into the recording only (not to the speakers).
     const actx = new AudioContext();
     const dest = actx.createMediaStreamDestination();
     try { actx.createMediaElementSource(video).connect(dest); } catch { /* no audio track */ }
-    const fps = 30;
     const stream = new MediaStream([...canvas.captureStream(fps).getVideoTracks(), ...dest.stream.getAudioTracks()]);
     const recorder = new MediaRecorder(stream, {
       mimeType: format[0],
-      videoBitsPerSecond: Math.min(8_000_000, Math.max(2_000_000, Math.round(w * h * fps * 0.1))),
+      videoBitsPerSecond: videoBits,
       audioBitsPerSecond: 160_000,
     });
     const chunks = [];
-    recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    let written = 0, writing = Promise.resolve(), writeError = null;
+    recorder.ondataavailable = (e) => {
+      if (!e.data.size) return;
+      if (!opts.sink) { chunks.push(e.data); return; }
+      written += e.data.size;
+      writing = writing.then(() => opts.sink.write(e.data)).catch((err) => { writeError = writeError || err; });
+    };
 
     let raf = 0;
     // A hidden tab stops drawing frames: pause video and recording until it is visible again.
@@ -174,7 +191,10 @@ export function burnSubtitles(file, opts) {
     if (recorder.state !== "inactive") recorder.stop();
     await done;
     cleanup();
+    await writing;
     if (cancelled) throw Object.assign(new Error("취소했습니다."), { cancelled: true });
+    if (writeError) throw new Error(`파일에 쓰지 못했습니다: ${writeError.message}`);
+    if (opts.sink) { await opts.sink.close(); return { saved: true, size: written, ext: format[1] }; }
     return { blob: new Blob(chunks, { type: format[0].split(";")[0] }), ext: format[1] };
   })();
   return {

@@ -224,12 +224,27 @@ async function startBurn() {
   if (!f) return showError("자막을 입힐 원본 영상 파일을 고르세요.");
   if (!burn.supported()) return showError("이 브라우저는 영상 만들기를 지원하지 않습니다. PC의 크롬이나 엣지를 써 주세요.");
   const status = (t) => { $("burn-status").textContent = t; };
+  // Chrome/Edge: choose the file first, and the video is written there while it is
+  // made, so even a whole film never has to fit in memory.
+  const format = burn.pickFormat();
+  const name = `${f.name.replace(/\.[^.]+$/, "")}.${state.result?.target_lang || "sub"}.자막.${format?.[1] || "mp4"}`;
+  let sink = null;
+  $("burn").disabled = true; // no second start while the save dialog is open
+  if (format && window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: "영상", accept: { [format[0].split(";")[0]]: [`.${format[1]}`] } }] });
+      sink = await handle.createWritable();
+    } catch (e) {
+      if (e.name === "AbortError") { $("burn").disabled = false; return status("저장할 곳을 고르지 않아 취소했습니다."); }
+      sink = null; // can't write to disk here: keep it in memory (shorter videos only)
+    }
+  }
   $("burn-link").hidden = true;
   $("burn").disabled = true;
   $("burn-cancel").hidden = false;
   const started = performance.now();
   burning = burn.burnSubtitles(f, {
-    segments: state.segments, mode: $("mode").value, size: +$("size").value, offset: state.offset,
+    segments: state.segments, mode: $("mode").value, size: +$("size").value, offset: state.offset, sink,
     onProgress: (p) => {
       const el = (performance.now() - started) / 1000;
       const left = p > 0.02 ? el / p - el : null;
@@ -238,15 +253,19 @@ async function startBurn() {
     onHidden: (hidden) => { if (hidden) document.title = "⏸ 영상 만들기 일시정지"; else document.title = "YouTube 번역 자막"; },
   });
   try {
-    const { blob, ext } = await burning.promise;
-    const a = $("burn-link");
-    if (a.href) URL.revokeObjectURL(a.href);
-    a.href = URL.createObjectURL(blob);
-    const base = f.name.replace(/\.[^.]+$/, "");
-    a.download = `${base}.${state.result?.target_lang || "sub"}.자막.${ext}`;
-    a.hidden = false;
-    status(`다 만들었습니다 (${(blob.size / 1048576).toFixed(1)}MB, ${ext.toUpperCase()}). '영상 저장'을 누르세요.`);
+    const { blob, ext, saved, size } = await burning.promise;
+    if (saved) {
+      status(`다 만들어서 고른 곳에 저장했습니다 (${(size / 1048576).toFixed(1)}MB, ${ext.toUpperCase()}).`);
+    } else {
+      const a = $("burn-link");
+      if (a.href) URL.revokeObjectURL(a.href);
+      a.href = URL.createObjectURL(blob);
+      a.download = name.replace(/\.[^.]+$/, `.${ext}`);
+      a.hidden = false;
+      status(`다 만들었습니다 (${(blob.size / 1048576).toFixed(1)}MB, ${ext.toUpperCase()}). '영상 저장'을 누르세요.`);
+    }
   } catch (e) {
+    sink?.abort().catch(() => {}); // don't leave a half-made file
     status(e.cancelled ? "취소했습니다." : `만들지 못했습니다: ${e.message}`);
   } finally {
     burning = null;
