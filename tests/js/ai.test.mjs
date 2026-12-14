@@ -93,14 +93,14 @@ test("translates naturally with Claude, streams progress, caches in KV", async (
 test("fresh=1 throws the saved translation away and translates again", async () => {
   claudeCalls = []; claudeMode = "ok";
   const env = makeEnv({ DAILY_LIMIT: "5" });
-  env.TRANSLATIONS.store.set("t2:claude-opus-5-5:longvideo01:ko", JSON.stringify({ video_id: "longvideo01", segments: [{ start: 0, duration: 1, text: "old", translation: "옛 번역" }] }));
+  env.TRANSLATIONS.store.set("t3:claude-opus-5-5:longvideo01:ko", JSON.stringify({ video_id: "longvideo01", segments: [{ start: 0, duration: 1, text: "old", translation: "옛 번역" }] }));
   const cached = await call(env, "/api/translate?v=longvideo01&target=ko");
   assert.equal(cached.events[0].result.segments[0].translation, "옛 번역");
   assert.equal(claudeCalls.length, 0);
   const fresh = await call(env, "/api/translate?v=longvideo01&target=ko&fresh=1");
   assert.ok(claudeCalls.length > 0);
   assert.notEqual(fresh.events.at(-1).result.segments[0].translation, "옛 번역");
-  assert.notEqual(JSON.parse(env.TRANSLATIONS.store.get("t2:claude-opus-5-5:longvideo01:ko")).segments[0].translation, "옛 번역", "saved copy replaced");
+  assert.notEqual(JSON.parse(env.TRANSLATIONS.store.get("t3:claude-opus-5-5:longvideo01:ko")).segments[0].translation, "옛 번역", "saved copy replaced");
 });
 
 test("movie-style cues: lines of one sentence are joined, bad cues are re-asked, filler dropped", async () => {

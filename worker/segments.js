@@ -18,9 +18,11 @@ const width = (s) => [...s].reduce((n, c) => n + (/[　-鿿가-힯＀-￯]/.test
 // Returns [{ start, end, text }].
 export function splitSegment(seg) {
   const text = String(seg.text || "").trim();
-  const dur = seg.end - seg.start;
-  if (dur <= MAX_SEC && width(text) <= MAX_CHARS) return [{ start: seg.start, end: seg.end, text }];
   const words = (seg.words || []).filter((w) => String(w.word || "").trim() && Number.isFinite(w.start) && Number.isFinite(w.end));
+  // Whisper's segment times often start early and end late: the words' own times are closer.
+  const start = words.length ? words[0].start : seg.start, end = words.length ? words[words.length - 1].end : seg.end;
+  const dur = end - start;
+  if (dur <= MAX_SEC && width(text) <= MAX_CHARS) return [{ start, end: Math.max(end, start + 0.3), text }];
   return words.length >= 2 ? byWords(words) : byText(seg.start, seg.end, text);
 }
 
