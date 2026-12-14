@@ -140,7 +140,10 @@ export function buildCues(segments, cues) {
     const translation = String(text || "").replace(/\\n/g, "\n").trim();
     if (!translation) continue; // filler only
     const parts = segments.slice(from, to + 1);
-    const start = parts[0].start;
+    // A lone line far ahead of the rest (a sound before a song starts) doesn't pull the cue's start back.
+    let first = 0;
+    while (first < parts.length - 1 && parts[first + 1].start - parts[first].start > 5) first++;
+    const start = parts[first].start;
     const end = Math.max(...parts.map((p) => p.start + p.duration));
     out.push({ start, duration: end - start, text: parts.map((p) => p.text.trim()).join(" "), translation });
   }

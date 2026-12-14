@@ -286,3 +286,11 @@ test("captions fetched once are kept: translating works while YouTube turns the 
   assert.equal(ok.events.at(-1).result.segments.length > 0, true);
   youtubeBlocks = false;
 });
+
+test("buildCues: a lone early line doesn't make the cue start long before the words", async () => {
+  const { buildCues } = await import("../../worker/claude.js");
+  const segs = [{ start: 0.4, duration: 2, text: "A" }, { start: 33.2, duration: 2.3, text: "город приходит" }, { start: 35.5, duration: 6, text: "вечер За окном" }];
+  const [cue] = buildCues(segs, [{ from: 0, to: 2, text: "도시에 저녁이 찾아와" }]);
+  assert.equal(cue.start, 33.2);
+  assert.equal(Math.round((cue.start + cue.duration) * 10) / 10, 41.5);
+});
