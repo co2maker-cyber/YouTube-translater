@@ -103,3 +103,22 @@ test("save writes the result and keeps one index entry per video and language", 
   assert.deepEqual(index.map((e) => [e.target_lang, e.title]), [["ko", "Title 2"], ["ja", "Title"]]);
   assert.deepEqual(JSON.parse(await readFile(join(dir, "dQw4w9WgXcQ.ko.json"), "utf8")), r);
 });
+
+test("auto-generated captions are cut again at the speaker's pauses (srv3 word timings)", async () => {
+  const { parseSrv3Words, regroupWords } = await import("../../scripts/youtube.mjs");
+  const xml = `<timedtext format="3"><body><w t="0" id="1"/>
+<p t="399" d="32761" w="1"><s ac="0">A</s></p>
+<p t="33160" d="8600" w="1"><s ac="0">город</s><s t="700"> приходит</s><s t="1400"> вечер</s><s t="2300"> За</s><s t="2700"> окном</s><s t="3300"> уже</s></p>
+<p t="35470" d="10" w="1" a="1">
+</p>
+<p t="36800" d="6000" w="1"><s>третий</s><s t="600"> день</s><s t="1200"> ноябрь</s><s t="4800"> я</s><s t="5400"> зажигаю</s></p>
+<p t="50000" d="3000"><s>我们</s><s t="400">今天</s><s t="800">去</s></p></body></timedtext>`;
+  const lines = regroupWords(parseSrv3Words(xml));
+  assert.deepEqual(lines.map((l) => [l.start, l.text]), [
+    [0.399, "A"],
+    [33.16, "город приходит вечер За окном уже третий день ноябрь"], // two YouTube lines, one phrase
+    [41.6, "я зажигаю"], // after a 3.6 s pause
+    [50, "我们今天去"],
+  ]);
+  assert.ok(lines.every((l) => l.duration > 0 && l.duration <= 6.5));
+});
