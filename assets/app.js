@@ -245,6 +245,7 @@ async function startBurn() {
   const started = performance.now();
   burning = burn.burnSubtitles(f, {
     segments: state.segments, mode: $("mode").value, size: +$("size").value, offset: state.offset, sink,
+    cover: (({ style, pos, height }) => (style === "off" ? null : { style, bottom: pos / 100, height: height / 100 }))(readCover()),
     onProgress: (p) => {
       const el = (performance.now() - started) / 1000;
       const left = p > 0.02 ? el / p - el : null;
@@ -594,6 +595,38 @@ function filterTranscript() {
 }
 
 // ------------------------------------------------------------- display options
+// Subtitles that are part of the video picture can't be erased, but they can be
+// hidden under a blurred or black band, with the translation shown on top.
+const COVER_STYLES = ["off", "blur", "black"];
+function readCover() {
+  const c = readCache("cover") || {};
+  return { style: COVER_STYLES.includes(c.style) ? c.style : "off", pos: Number.isFinite(c.pos) ? c.pos : 4, height: Number.isFinite(c.height) ? c.height : 16 };
+}
+let coverAdjustTimer = 0;
+function setCover(change = {}, adjusting = false) {
+  const c = { ...readCover(), ...change };
+  c.pos = Math.min(60, Math.max(0, c.pos)); c.height = Math.min(40, Math.max(4, c.height));
+  localStorage.setItem("cover", JSON.stringify(c));
+  $("cover-style").value = c.style; $("fs-cover").value = c.style;
+  $("cover-pos").value = c.pos; $("cover-h").value = c.height;
+  const st = $("stage");
+  st.style.setProperty("--cover-bottom", `${c.pos}%`);
+  st.style.setProperty("--cover-h", `${c.height}%`);
+  st.classList.remove("cover-blur", "cover-black");
+  if (c.style !== "off") st.classList.add(`cover-${c.style}`);
+  st.classList.toggle("covered", c.style !== "off");
+  // While the band is moved, outline it so it can be lined up with the old subtitles.
+  if (adjusting) {
+    st.classList.add("cover-adjust");
+    clearTimeout(coverAdjustTimer);
+    coverAdjustTimer = setTimeout(() => st.classList.remove("cover-adjust"), 1500);
+  }
+}
+$("cover-style").addEventListener("change", () => setCover({ style: $("cover-style").value }, true));
+$("fs-cover").addEventListener("change", () => setCover({ style: $("fs-cover").value }));
+$("cover-pos").addEventListener("input", () => setCover({ pos: +$("cover-pos").value }, true));
+$("cover-h").addEventListener("input", () => setCover({ height: +$("cover-h").value }, true));
+
 function setMode(m) {
   $("mode").value = m; $("fs-mode").value = m;
   $("overlay").classList.remove("mode-tr", "mode-both", "mode-orig", "mode-off");
@@ -740,6 +773,7 @@ function showError(msg, link, linkText = " 번역 실행하러 가기 →") {
 function hideError() { $("error").hidden = true; }
 
 setMode(localStorage.getItem("mode") || "both");
+setCover();
 setSize(+(localStorage.getItem("size") || 24));
 
 // For debugging in the console / tests.
