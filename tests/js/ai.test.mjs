@@ -241,3 +241,28 @@ test("listen: whole files are translated more carefully than live listening", as
   await listenCall(env, { v: "dQw4w9WgXcQ", target: "ko", offset: 0, audio: wavB64(6), quality: "file", lang: "en" });
   assert.equal(claudeCalls[0].output_config.effort, "medium");
 });
+
+test("listen: made-up credits are dropped; a piece with singing is heard again without the voice filter", async () => {
+  claudeCalls = []; claudeMode = "ok";
+  const runs = [];
+  const env = makeEnv({
+    AI: {
+      async run(model, input) {
+        runs.push(input.vad_filter);
+        if (input.vad_filter) return { transcription_info: { language: "ru" }, segments: [
+          { start: 10, end: 12, text: "Редактор субтитров А.Семкин", no_speech_prob: 0.1 },
+          { start: 40, end: 42, text: "Верно", no_speech_prob: 0.2 },
+        ] };
+        return { transcription_info: { language: "ru" }, segments: [
+          { start: 2, end: 7, text: "Прощай навеки, последняя любовь", no_speech_prob: 0.7 },
+          { start: 8, end: 13, text: "Город уснул, и только мы с тобой", no_speech_prob: 0.75 },
+          { start: 14, end: 19, text: "Субтитры сделал DimaTorzok", no_speech_prob: 0.5 },
+        ] };
+      },
+    },
+  });
+  const { data } = await listenCall(env, { target: "ru", offset: 0, audio: wavB64(60), lang: "ru", quality: "file" });
+  assert.deepEqual(runs, [true, false], "heard twice");
+  assert.deepEqual(data.segments.map((s) => s.text), ["Прощай навеки, последняя любовь", "Город уснул, и только мы с тобой"]);
+  assert.equal(env.TRANSLATIONS.store.get(`audio:${new Date().toISOString().slice(0, 10)}`), "120", "both listens count toward the daily minutes");
+});
