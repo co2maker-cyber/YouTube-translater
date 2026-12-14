@@ -243,7 +243,7 @@ test("listen: whole files are translated more carefully than live listening", as
   assert.equal(claudeCalls[0].output_config.effort, "medium");
 });
 
-test("listen: made-up credits are dropped; a piece with singing is heard again without the voice filter", async () => {
+test("listen: made-up credits are dropped; a whole file is heard again without the voice filter to fill gaps", async () => {
   claudeCalls = []; claudeMode = "ok";
   const runs = [];
   const env = makeEnv({
@@ -264,7 +264,8 @@ test("listen: made-up credits are dropped; a piece with singing is heard again w
   });
   const { data } = await listenCall(env, { target: "ru", offset: 0, audio: wavB64(60), lang: "ru", quality: "file" });
   assert.deepEqual(runs, [true, false], "heard twice");
-  assert.deepEqual(data.segments.map((s) => s.text), ["Прощай навеки, последняя любовь", "Город уснул, и только мы с тобой"]);
+  // Lyrics from the second listen fill the gaps; what the first heard stays; made-up credits go.
+  assert.deepEqual(data.segments.map((s) => s.text), ["Прощай навеки, последняя любовь", "Город уснул, и только мы с тобой", "Верно"]);
   assert.equal(env.TRANSLATIONS.store.get(`audio:${new Date().toISOString().slice(0, 10)}`), "120", "both listens count toward the daily minutes");
 });
 

@@ -41,3 +41,17 @@ test("made-up credit lines are recognised", async () => {
   for (const t of ["Субтитры сделал DimaTorzok", "Редактор субтитров А.Семкин", "Thanks for watching!", "시청해 주셔서 감사합니다", "字幕由Amara.org社区提供"]) assert.ok(isMadeUp(t), t);
   for (const t of ["Прощай навеки", "Я грущу", "Thanks for coming", "감사합니다"]) assert.ok(!isMadeUp(t), t);
 });
+
+test("silence rule: 'no speech' alone doesn't drop singing; loops are dropped", async () => {
+  const { isHeard, fillGaps } = await import("../../worker/segments.js");
+  assert.ok(isHeard({ text: "Прощай навеки", no_speech_prob: 0.9, avg_logprob: -0.4 }), "sung clearly");
+  assert.ok(!isHeard({ text: "Спасибо", no_speech_prob: 0.9, avg_logprob: -1.4 }), "silence, unsure");
+  assert.ok(!isHeard({ text: "да да да да да да да да да да", no_speech_prob: 0.1, avg_logprob: -0.3, compression_ratio: 3.1 }), "loop");
+  assert.ok(isHeard({ text: "Привет", no_speech_prob: 0.7 }), "no confidence given: kept up to 0.8");
+  assert.ok(!isHeard({ text: "Привет", no_speech_prob: 0.85 }));
+
+  const main = [{ start: 0, end: 3, text: "a" }, { start: 10, end: 12, text: "b" }];
+  const extra = [{ start: 0.5, end: 3.2, text: "a'" }, { start: 4, end: 8, text: "song" }, { start: 11, end: 14, text: "b'" }];
+  // "song" fills a gap; a' and b' are the same moments the first listen already has.
+  assert.deepEqual(fillGaps(main, extra).map((x) => x.text), ["a", "song", "b"]);
+});
