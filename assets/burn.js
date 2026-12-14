@@ -34,6 +34,8 @@ export function segmentAt(segments, t) {
 // Splits text into lines that fit maxWidth (by words, or by characters for
 // languages written without spaces).
 export function wrapText(ctx, text, maxWidth) {
+  // Line breaks the subtitle already has (movie-style 2-line cues) are kept.
+  if (text.includes("\n")) return text.split("\n").flatMap((part) => (part.trim() ? wrapText(ctx, part, maxWidth) : []));
   const words = text.includes(" ") ? text.split(/(\s+)/) : [...text];
   const lines = [];
   let line = "";

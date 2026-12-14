@@ -241,9 +241,9 @@ export async function translateVideoWith(getCaptions, input, target, engine = "a
 // Reads the Worker's NDJSON stream; onEvent gets {type:"status"|"progress", ...}.
 // Resolves with the result; rejects with .code ("no_key", "rate", "daily", ...)
 // or .relayDown when the Worker can't be reached.
-export async function translateWithAI(relayBase, videoId, target, onEvent) {
+export async function translateWithAI(relayBase, videoId, target, onEvent, { fresh = false } = {}) {
   const u = new URL("api/translate", relayBase);
-  u.search = new URLSearchParams({ v: videoId, target });
+  u.search = new URLSearchParams({ v: videoId, target, ...(fresh ? { fresh: "1" } : {}) });
   let r;
   try { r = await fetch(u); } catch { throw Object.assign(new Error("번역 서버(Cloudflare)에 연결할 수 없습니다."), { relayDown: true }); }
   const type = r.headers.get("content-type") || "";

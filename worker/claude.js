@@ -14,44 +14,51 @@ const CONTEXT_BEFORE = 6;
 const CONTEXT_AFTER = 4;
 const CONCURRENCY = 4;
 
-export const SYSTEM_PROMPT = `You translate video subtitles so they sound like a real person talking, not like machine translation.
+export const SYSTEM_PROMPT = `You are a professional film subtitler. You turn a video's caption lines into finished subtitles in the target language that read like the subtitles of a released movie, not like machine translation.
 
-You get numbered caption lines from one video. Translate every line in "translate" into the target language.
+You get numbered caption lines from one video. Every id in "translate" must end up in exactly one subtitle cue.
+
+Cues (timing):
+- Auto-generated captions cut sentences in random places. Read "context_before", "translate" and "context_after" together to understand each full sentence first.
+- Make each cue one natural unit of speech, like a movie subtitle: a short sentence or a clear phrase. Join consecutive caption lines into one cue with "from" and "to" (inclusive ids) when they are pieces of the same short sentence. Use from = to for a line that stands on its own.
+- A cue covers at most 4 caption lines and about 6 seconds of speech. Split a long sentence into several cues at natural pause points instead of making one huge cue.
+- Cues must be in order, cover every id in "translate" exactly once, never overlap, and never include ids from "context_before" or "context_after" (those are for understanding only).
+- Each cue's text must match what is said during its lines. You may move a word or two between neighbouring cues so the target language's word order flows.
 
 How it should read:
-- Write the way a native speaker would actually say it out loud in this situation. Match the speaker's tone: casual stays casual, a lecture stays clear and polite, jokes stay funny, slang becomes natural slang.
-- Never translate word for word. Rephrase freely so it sounds natural, as long as the meaning is kept.
-- For Korean, pick one consistent speech level that fits the speaker and the audience (e.g. 해요체 for most YouTube talk, 반말 between friends, 합니다체 for formal speeches) and keep it for the whole video. Drop pronouns like "너/당신/그것" when Korean would leave them out.
-- Keep it short enough to read on screen. Drop filler sounds (um, uh, like, you know) unless they matter.
-
-Timing:
-- Auto-generated captions cut sentences in the middle and have no punctuation. Read "context_before", "translate" and "context_after" together to understand each full sentence first.
-- Each output line must still match what is said during that line's time. You may move a word or two to a neighbouring line so the target language's word order flows, but never move content more than one line away and never leave a line empty unless its source is only filler.
-- Lines in "context_before" and "context_after" are for understanding only. Do not output them.
-
-Other rules:
-- Output exactly one translation for every id in "translate", using the same id.
+- Write what a native speaker would actually say in this scene. Match the tone: casual stays casual, a lecture stays clear, jokes stay funny, slang becomes natural slang. Never translate word for word; rephrase freely while keeping the meaning.
+- Subtitles are read in a second or two: keep them tight. Cut filler (um, uh, like, you know, I mean), stutters, false starts and repeated words. Condense wordy phrasing to its core meaning.
+- At most 2 lines per cue. If a cue is longer than about 16 Korean characters (about 40 Latin characters), break it into 2 balanced lines with "\\n" at a natural phrase boundary.
+- Two different speakers in one cue: put each on its own line starting with "- ".
 - Keep names, brands and code as people would write them in the target language.
-- Sound tags like [Music] or [Applause] become tags in the target language, e.g. [음악], [박수].
-- Song lyrics: translate them so they read naturally as lyrics.
-- If a line is already in the target language, return it unchanged.`;
+- Sound tags like [Music] or [Applause] become tags in the target language, e.g. [음악], [박수]. Song lyrics read naturally as lyrics.
+- If a line is already in the target language, keep its meaning and just tidy it into subtitle form.
+- A cue whose source is only filler or noise may have empty text; it will be dropped.
+
+Korean subtitles in particular:
+- Follow Korean film subtitle style: no period at the end of a sentence; commas only when really needed; keep "?" and "!"; use "..." only for a trailing-off or interrupted line.
+- Pick one speech level that fits the speaker and audience (해요체 for most YouTube talk, 반말 between friends, 합니다체 for formal speeches) and keep it for the whole video. Drop pronouns like "너/당신/그것" where Korean leaves them out.
+- Prefer natural spoken endings (거든요, 잖아요, 네요, 죠) over stiff written ones.`;
 
 const SCHEMA = {
   type: "object",
   properties: {
-    translations: {
+    cues: {
       type: "array",
       items: {
         type: "object",
-        properties: { id: { type: "integer" }, text: { type: "string" } },
-        required: ["id", "text"],
+        properties: { from: { type: "integer" }, to: { type: "integer" }, text: { type: "string" } },
+        required: ["from", "to", "text"],
         additionalProperties: false,
       },
     },
   },
-  required: ["translations"],
+  required: ["cues"],
   additionalProperties: false,
 };
+
+// Longest cue Claude may build, in caption lines.
+export const MAX_CUE_LINES = 4;
 
 export class ClaudeError extends Error {
   constructor(message, status = 502, code = null) { super(message); this.status = status; this.code = code; }
@@ -61,12 +68,15 @@ export function makeClient(env) {
   return new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
 }
 
-// Fills segments[i].translation in place.
+// Translates caption lines into movie-style subtitle cues and returns the new
+// segment list: neighbouring lines that make up one short sentence become one
+// cue ({start, duration, text, translation}), filler-only cues are dropped.
 export async function translateWithClaude(client, segments, target, source, opts = {}, onProgress) {
   // before: earlier lines (e.g. from the previous audio chunk) given as read-only context.
   const { model = "claude-opus-5-5", effort = "medium", title = null, before = [] } = opts;
   const batches = [];
   for (let i = 0; i < segments.length; i += BATCH) batches.push([i, Math.min(segments.length, i + BATCH)]);
+  const cuesOf = new Array(batches.length);
   let next = 0, done = 0;
 
   const line = (i) => ({ id: i, text: segments[i].text });
@@ -82,32 +92,65 @@ export async function translateWithClaude(client, segments, target, source, opts
     translate: lines,
     context_after: range(b, b + CONTEXT_AFTER),
   });
-  // Translate lines [a, b); if the reply would be cut off, split the range in half.
-  const translateRange = async (a, b, result) => {
-    const lines = range(a, b).filter((l) => !result.has(l.id));
+  // Keeps a cue only if it fits the batch, is short enough and covers lines no other cue has.
+  const accept = (cue, a, b, covered, asked) => {
+    const { from, to } = cue;
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < a || to >= b || to < from || to - from >= MAX_CUE_LINES) return false;
+    for (let i = from; i <= to; i++) if (covered.has(i) || !asked.has(i)) return false;
+    for (let i = from; i <= to; i++) covered.add(i);
+    return true;
+  };
+  // Translate the lines of [a, b) no cue has yet; if the reply would be cut off, split the range in half.
+  const translateRange = async (a, b, cues, covered) => {
+    const lines = range(a, b).filter((l) => !covered.has(l.id));
     if (!lines.length) return;
+    const asked = new Set(lines.map((l) => l.id));
     try {
-      for (const [id, text] of await ask(lines, a, b)) if (id >= a && id < b) result.set(id, text);
+      for (const cue of await ask(lines, a, b)) if (accept(cue, a, b, covered, asked)) cues.push(cue);
     } catch (e) {
       if (!(e instanceof ClaudeError && e.code === "too_long" && b - a > 4)) throw e;
       const mid = (a + b) >> 1;
-      await translateRange(a, mid, result);
-      await translateRange(mid, b, result);
+      await translateRange(a, mid, cues, covered);
+      await translateRange(mid, b, cues, covered);
     }
   };
 
-  const runBatch = async ([a, b]) => {
-    const result = new Map();
-    await translateRange(a, b, result);
-    if (result.size < b - a) await translateRange(a, b, result); // ask once more for any skipped line
-    // Never leave a hole: keep the original line if one id is still missing.
-    for (let i = a; i < b; i++) segments[i].translation = result.get(i) || segments[i].text;
+  const runBatch = async (k) => {
+    const [a, b] = batches[k];
+    const cues = [], covered = new Set();
+    await translateRange(a, b, cues, covered);
+    if (covered.size < b - a) await translateRange(a, b, cues, covered); // ask once more for any skipped line
+    // Never leave a hole: a line still without a cue keeps its original text.
+    for (let i = a; i < b; i++) if (!covered.has(i)) cues.push({ from: i, to: i, text: segments[i].text });
+    cuesOf[k] = cues.sort((x, y) => x.from - y.from);
     onProgress?.(++done, batches.length);
   };
 
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, batches.length) }, async () => {
-    while (next < batches.length) await runBatch(batches[next++]);
+    while (next < batches.length) await runBatch(next++);
   }));
+  return buildCues(segments, cuesOf.flat());
+}
+
+// Turns cues ({from, to, text} over caption lines) into timed subtitle segments.
+export function buildCues(segments, cues) {
+  const out = [];
+  for (const { from, to, text } of cues) {
+    const translation = String(text || "").replace(/\\n/g, "\n").trim();
+    if (!translation) continue; // filler only
+    const parts = segments.slice(from, to + 1);
+    const start = parts[0].start;
+    const end = Math.max(...parts.map((p) => p.start + p.duration));
+    out.push({ start, duration: end - start, text: parts.map((p) => p.text.trim()).join(" "), translation });
+  }
+  // Movie subtitles never overlap, and stay up long enough to read when there is room.
+  for (let i = 0; i < out.length; i++) {
+    const s = out[i], nextStart = out[i + 1]?.start ?? Infinity;
+    let end = Math.max(s.start + s.duration, Math.min(s.start + 1, nextStart));
+    if (end > nextStart && nextStart - s.start >= 0.3) end = nextStart;
+    s.duration = Math.round((end - s.start) * 100) / 100;
+  }
+  return out;
 }
 
 async function callClaude(client, model, effort, payload) {
@@ -137,5 +180,5 @@ async function callClaude(client, model, effort, payload) {
   const text = message.content.find((b) => b.type === "text")?.text || "";
   let data;
   try { data = JSON.parse(text); } catch { throw new ClaudeError("Claude 응답을 해석하지 못했습니다.", 502); }
-  return new Map((data.translations || []).map((t) => [t.id, String(t.text).trim()]));
+  return Array.isArray(data.cues) ? data.cues : [];
 }

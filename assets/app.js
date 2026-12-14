@@ -18,6 +18,8 @@ async function init() {
   for (const [code, name] of Object.entries(engine.LANGUAGES)) $("target").add(new Option(`${koName(code) || name} (${code})`, code));
   $("target").value = localStorage.getItem("target") || "ko";
 
+  // Translations saved before the movie-style subtitles (old key names) are thrown away.
+  Object.keys(localStorage).filter((k) => /^ytt:(ai|listen|file):/.test(k)).forEach((k) => localStorage.removeItem(k));
   renderLibrary();
 
   const params = new URLSearchParams(location.search);
@@ -109,7 +111,7 @@ async function waitForTranslation(videoId, target, job) {
 }
 
 // ------------------------------------------------------------- listening to the audio
-const listenKey = (videoId, target) => `ytt:listen:${videoId}.${target}`;
+const listenKey = (videoId, target) => `ytt:listen2:${videoId}.${target}`;
 
 // Adds newly heard lines, replacing older lines for the same moments.
 function mergeHeard(result, heard) {
@@ -268,6 +270,7 @@ function koName(code) {
 
 $("form").addEventListener("submit", (e) => { e.preventDefault(); start(); });
 $("upload").addEventListener("click", () => start(true));
+$("retranslate").addEventListener("click", () => start(false, true));
 $("upload-media").addEventListener("click", startMediaFile);
 $("burn").addEventListener("click", startBurn);
 $("video-go").addEventListener("click", startVideoFile);
@@ -283,7 +286,7 @@ $("dl-vtt").addEventListener("click", () => download("vtt"));
 $("search").addEventListener("input", filterTranscript);
 
 // ------------------------------------------------------------- translate flow
-async function start(useFile = false) {
+async function start(useFile = false, fresh = false) {
   hideError();
   const url = $("url").value.trim();
   if (!url) return showError("YouTube 링크를 입력하세요.");
@@ -294,7 +297,7 @@ async function start(useFile = false) {
   setBusy(true, useFile ? "자막 파일을 읽는 중…" : "번역 영상을 찾는 중…");
   const job = ++state.job; // a newer press cancels an older wait
   try {
-    const result = await runBrowser(url, target, useFile, job);
+    const result = await runBrowser(url, target, useFile, job, fresh);
     if (job !== state.job) return;
     showResult(result);
     history.replaceState(null, "", `?v=${result.video_id}&lang=${result.target_lang}`);
@@ -306,13 +309,14 @@ async function start(useFile = false) {
   }
 }
 
-async function runBrowser(url, target, useFile, job) {
+async function runBrowser(url, target, useFile, job, fresh = false) {
   const videoId = engine.extractVideoId(url);
   if (!useFile) {
     // 1) AI translation saved in this browser, 2) natural AI translation (Claude) through
     // the Cloudflare Worker, and only if that isn't available: 3) machine translation
     // saved by the Actions queue, 4) live machine translation, 5) the Actions queue.
-    const aiKey = `ytt:ai:${videoId}.${target}`;
+    const aiKey = `ytt:ai2:${videoId}.${target}`;
+    if (fresh) { localStorage.removeItem(aiKey); localStorage.removeItem(listenKey(videoId, target)); }
     const cachedAI = readCache(aiKey);
     if (cachedAI) { loadVideo(videoId); return cachedAI; }
     const cachedAudio = readCache(listenKey(videoId, target));
@@ -325,8 +329,8 @@ async function runBrowser(url, target, useFile, job) {
         const result = await engine.translateWithAI(relay, videoId, target, (ev) => {
           if (job !== state.job) return;
           if (ev.type === "status") setBusy(true, ev.message);
-          if (ev.type === "progress") setBusy(true, `AI가 자연스럽게 번역하는 중… (${ev.done}/${ev.total})`, 0.05 + 0.95 * ev.done / ev.total);
-        });
+          if (ev.type === "progress") setBusy(true, `AI가 영화 자막처럼 번역하는 중… (${ev.done}/${ev.total})`, 0.05 + 0.95 * ev.done / ev.total);
+        }, { fresh });
         writeCache(aiKey, result);
         return result;
       } catch (e) {
@@ -453,7 +457,7 @@ function loadLocalVideo(file) {
   };
 }
 
-const fileKey = (f, target) => `ytt:file:${f.name}:${f.size}:${f.lastModified}.${target}`;
+const fileKey = (f, target) => `ytt:file2:${f.name}:${f.size}:${f.lastModified}.${target}`;
 const fileBase = (f) => f.name.replace(/\.[^.]+$/, "");
 
 async function startVideoFile() {
