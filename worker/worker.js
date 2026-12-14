@@ -23,7 +23,7 @@
 import { getCaptions } from "../scripts/youtube.mjs";
 import { LANGUAGES } from "../assets/engine.js";
 import { ClaudeError, makeClient, translateWithClaude } from "./claude.js";
-import { isMadeUp, splitSegment, wordsIn } from "./segments.js";
+import { fillGaps, isHeard, splitSegment, wordsIn } from "./segments.js";
 import { MAX_CHUNK_SECONDS, MAX_LINES, RETRY, WHISPER_MODEL } from "./settings.js";
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -59,7 +59,7 @@ export default {
     if (hit) return withHeaders(hit, headers);
 
     try {
-      const body = await withRetry(() => getCaptions(v, lang, tlang));
+      const body = await captionsFor(env, v, lang, tlang);
       const res = json(body, 200, { "Cache-Control": "public, max-age=21600" });
       if (cache) ctx?.waitUntil?.(cache.put(key, res.clone()));
       return withHeaders(res, headers);
@@ -68,6 +68,21 @@ export default {
     }
   },
 };
+
+// ------------------------------------------------------------- captions, kept
+// YouTube turns away some requests from Cloudflare and lets others through, so
+// captions fetched once are kept in KV for a week: a later translation (or a
+// visitor) doesn't depend on YouTube letting that particular request through.
+// (The Cache API above does nothing on *.workers.dev.)
+async function captionsFor(env, v, lang, tlang) {
+  const kv = env.TRANSLATIONS;
+  const key = `cap1:${v}:${lang}:${tlang}`;
+  const kept = kv && (await kv.get(key, "json").catch(() => null));
+  if (kept) return kept;
+  const body = await withRetry(() => getCaptions(v, lang, tlang));
+  if (kv) await kv.put(key, JSON.stringify(body), { expirationTtl: 7 * 86400 }).catch(() => {});
+  return body;
+}
 
 // ------------------------------------------------------------- Claude translation
 const DAY = 86400;
@@ -115,7 +130,7 @@ async function handleTranslate(request, env, ctx, url) {
   const work = (async () => {
     try {
       await send({ type: "status", message: "자막을 가져오는 중…" });
-      const data = await withRetry(() => getCaptions(v, "", "")).catch((e) => { throw Object.assign(e, { code: "captions" }); });
+      const data = await captionsFor(env, v, "", "").catch((e) => { throw Object.assign(e, { code: "captions" }); });
       let segments = data.segments.map(({ start, duration, text }) => ({ start, duration, text, translation: "" }));
       if (segments.length > MAX_LINES) throw new ClaudeError(`영상이 너무 깁니다(자막 ${segments.length}줄). AI 번역은 ${MAX_LINES}줄까지 합니다.`, 413, "too_long_video");
       let used = "claude";
@@ -216,20 +231,24 @@ async function handleListen(request, env) {
     ...(lang ? { language: base(lang) } : {}),
     ...(before.length ? { initial_prompt: before.join(" ").slice(-500) } : {}),
   });
-  const keep = (res, maxNoSpeech) => (res?.segments || [])
-    .filter((s) => (s.text || "").trim() && !(s.no_speech_prob > maxNoSpeech))
+  const keep = (res) => (res?.segments || [])
+    .filter(isHeard)
     .flatMap(splitSegment) // long stretches of talk (songs especially) become subtitle-sized pieces
-    .filter((s) => !isMadeUp(s.text));
+    .filter(isHeard);
   let asr, heard;
   try {
     asr = await recognize(true);
-    heard = keep(asr, 0.6);
-    // Hardly any words in a long piece: maybe it was singing. Listen once more without the filter.
-    if (seconds >= 20 && wordsIn(heard) < seconds / 4) {
+    heard = keep(asr);
+    // The voice filter drops singing and quiet words. A whole file is listened to
+    // a second time without it and its gaps filled from that; live listening only
+    // when a piece came back nearly empty.
+    if (quality === "file" || (seconds >= 8 && wordsIn(heard) < seconds / 4)) {
       if (kv) await kv.put(dayKey, String(Math.round(usedSec + 2 * seconds)), { expirationTtl: 2 * DAY });
       const again = await recognize(false).catch(() => null);
-      const heardAgain = keep(again, 0.8);
-      if (wordsIn(heardAgain) > wordsIn(heard)) { asr = again; heard = heardAgain; }
+      if (again) {
+        heard = fillGaps(heard, keep(again));
+        if (!asr?.transcription_info?.language) asr = again;
+      }
     }
   } catch (e) {
     return json({ error: `음성 인식에 실패했습니다: ${e.message || e}`, code: "asr" }, 502, headers);

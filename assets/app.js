@@ -402,6 +402,14 @@ async function start(useFile = false, fresh = false) {
     history.replaceState(null, "", `?v=${result.video_id}&lang=${result.target_lang}`);
   } catch (err) {
     if (job !== state.job) return;
+    if (err.soundFallback) {
+      // The video's own file was picked under "파일로 번역": use its sound right away.
+      if ($("media").files[0]) { setTimeout(startMediaFile, 0); return; }
+      // Otherwise listen to the tab. Sharing the tab's sound needs a fresh click, so offer the button.
+      showError(`YouTube에서 이 영상의 자막을 받아 오지 못했습니다 (${err.message}) 소리를 듣고 자막을 만들 수 있습니다. 아래 버튼을 누르고 '이 탭'과 '탭 오디오 공유'를 고르세요. 영상 파일이 있으면 '파일로 번역'에 골라 두고 다시 누르면 그 파일로 바로 만듭니다.`,
+        null, null, { label: "🎧 소리 듣고 자막 만들기", onClick: () => { hideError(); startLive(); } });
+      return;
+    }
     showError(err.message || String(err), err.link, err.linkText);
   } finally {
     if (job === state.job) setBusy(false);
@@ -425,21 +433,37 @@ async function runBrowser(url, target, useFile, job, fresh = false) {
     if (relay) {
       loadVideo(videoId); // watch while translating
       try {
-        const result = await engine.translateWithAI(relay, videoId, target, (ev) => {
+        const onEvent = (ev) => {
           if (job !== state.job) return;
           if (ev.type === "status") setBusy(true, ev.message);
           if (ev.type === "progress") setBusy(true, `AI가 영화 자막처럼 번역하는 중… (${ev.done}/${ev.total})`, 0.05 + 0.95 * ev.done / ev.total);
-        }, { fresh });
+        };
+        let result;
+        try {
+          result = await engine.translateWithAI(relay, videoId, target, onEvent, { fresh });
+        } catch (e) {
+          // YouTube turned the server away this time. It lets some requests through:
+          // try just the captions a few times (the server keeps them once it has
+          // them), then translate again.
+          if (e.code !== "captions") throw e;
+          const getCaptions = engine.relayCaptions(relay);
+          let got = false;
+          for (let i = 0; i < 4 && !got && job === state.job; i++) {
+            setBusy(true, `YouTube가 자막 요청을 막아서 다시 시도하는 중… (${i + 1}/4)`);
+            await new Promise((ok) => setTimeout(ok, 2000 + i * 3000));
+            got = await getCaptions(videoId).then(() => true, () => false);
+          }
+          if (!got) throw e;
+          result = await engine.translateWithAI(relay, videoId, target, onEvent, { fresh });
+        }
         writeCache(aiKey, result);
         return result;
       } catch (e) {
         // No AI on this site (no key) or the Worker is down: quietly use machine translation.
         notice = e.relayDown || e.code === "no_key" ? "" : `AI 번역을 하지 못해 기계 번역으로 보여 드립니다: ${e.message}`;
         // A YouTube block or a video without captions won't change with another translator.
-        if (e.code === "captions") {
-          throw Object.assign(new Error(`${e.message} 잠시 뒤 다시 누르거나, 자막이 없는 영상이면 영상 아래 '🎧 소리 듣고 번역'을 눌러 소리로 번역할 수 있습니다.`),
-            { link: actionsUrl(), linkText: " Actions에서 번역하기 →" });
-        }
+        // No captions to be had: make them from the sound instead.
+        if (e.code === "captions") throw Object.assign(new Error(e.message), { soundFallback: true });
         if (e.relayDown) {
           const stored = await engine.loadStored(videoId, target);
           if (stored) return stored;
@@ -905,12 +929,18 @@ function setBusy(busy, msg = "", progress = null) {
   $("status").classList.toggle("indeterminate", busy && progress == null);
   $("bar-fill").style.width = progress == null ? "" : `${Math.round(progress * 100)}%`;
 }
-function showError(msg, link, linkText = " 번역 실행하러 가기 →") {
+function showError(msg, link, linkText = " 번역 실행하러 가기 →", action = null) {
   $("error").textContent = msg;
   if (link) {
     const a = document.createElement("a");
     a.href = link; a.target = "_blank"; a.rel = "noopener"; a.textContent = linkText;
     $("error").append(a);
+  }
+  if (action) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "error-action"; b.textContent = action.label;
+    b.addEventListener("click", action.onClick);
+    $("error").append(document.createElement("br"), b);
   }
   $("error").hidden = false;
 }

@@ -7,13 +7,14 @@ RETRY.delayMs = 1;
 
 // 150 caption lines in English for "longvideo01", Korean captions for "korean00001".
 const lines = (n, word) => [...Array(n)].map((_, i) => `<text start="${i * 2}" dur="2">${word} ${i}</text>`).join("");
-let claudeCalls = [], claudeMode = "ok";
+let claudeCalls = [], claudeMode = "ok", youtubeBlocks = false;
 globalThis.fetch = async (url, init = {}) => {
   url = String(url);
   if (url.startsWith("https://www.youtube.com/oembed")) return Response.json({ title: "Test video" });
   if (url.startsWith("https://www.youtube.com/watch")) return new Response(`"INNERTUBE_API_KEY": "K"`);
   if (url.includes("/youtubei/v1/player")) {
     const id = JSON.parse(init.body).videoId;
+    if (id === "blockedvid1" && youtubeBlocks) return Response.json({ playabilityStatus: { status: "LOGIN_REQUIRED", reason: "Sign in to confirm you're not a bot" } });
     const lang = id === "korean00001" ? "ko" : "en";
     return Response.json({ playabilityStatus: { status: "OK" }, captions: { playerCaptionsTracklistRenderer: { captionTracks: [
       { baseUrl: `https://yt/tt?v=${id}`, languageCode: lang, isTranslatable: true, name: { simpleText: lang } },
@@ -242,7 +243,7 @@ test("listen: whole files are translated more carefully than live listening", as
   assert.equal(claudeCalls[0].output_config.effort, "medium");
 });
 
-test("listen: made-up credits are dropped; a piece with singing is heard again without the voice filter", async () => {
+test("listen: made-up credits are dropped; a whole file is heard again without the voice filter to fill gaps", async () => {
   claudeCalls = []; claudeMode = "ok";
   const runs = [];
   const env = makeEnv({
@@ -263,6 +264,25 @@ test("listen: made-up credits are dropped; a piece with singing is heard again w
   });
   const { data } = await listenCall(env, { target: "ru", offset: 0, audio: wavB64(60), lang: "ru", quality: "file" });
   assert.deepEqual(runs, [true, false], "heard twice");
-  assert.deepEqual(data.segments.map((s) => s.text), ["Прощай навеки, последняя любовь", "Город уснул, и только мы с тобой"]);
+  // Lyrics from the second listen fill the gaps; what the first heard stays; made-up credits go.
+  assert.deepEqual(data.segments.map((s) => s.text), ["Прощай навеки, последняя любовь", "Город уснул, и только мы с тобой", "Верно"]);
   assert.equal(env.TRANSLATIONS.store.get(`audio:${new Date().toISOString().slice(0, 10)}`), "120", "both listens count toward the daily minutes");
+});
+
+
+test("captions fetched once are kept: translating works while YouTube turns the server away", async () => {
+  claudeCalls = []; claudeMode = "ok";
+  const env = makeEnv();
+  youtubeBlocks = true;
+  const blocked = await call(env, "/api/translate?v=blockedvid1&target=ko");
+  assert.equal(blocked.events.at(-1).code, "captions");
+  youtubeBlocks = false;
+  const caps = await call(env, "/api/captions?v=blockedvid1");
+  assert.equal(caps.res.status, 200);
+  assert.ok(env.TRANSLATIONS.store.has("cap1:blockedvid1::"), "kept in KV");
+  youtubeBlocks = true;
+  const ok = await call(env, "/api/translate?v=blockedvid1&target=ko");
+  assert.equal(ok.events.at(-1).type, "result");
+  assert.equal(ok.events.at(-1).result.segments.length > 0, true);
+  youtubeBlocks = false;
 });

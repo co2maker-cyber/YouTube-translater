@@ -146,3 +146,4 @@ body.no-scroll { overflow: hidden; }
 .fix-box summary { cursor: pointer; }
 .fix-box input, .fix-box button { margin: 6px 6px 0 0; }
 .lang-pick { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px; white-space: nowrap; }
+.error-action { margin-top: 8px; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }

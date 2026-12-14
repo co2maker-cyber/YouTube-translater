@@ -95,3 +95,26 @@ export function wordsIn(segments) {
     return n + t.replace(/[　-鿿가-힯]/g, " ").split(/\s+/).filter(Boolean).length + cjk / 2;
   }, 0);
 }
+
+// Whether a Whisper segment is something that was said. Whisper's own rule for
+// silence: "no speech" likely AND the words themselves unsure. A high "no speech"
+// alone isn't enough (singing over music scores high there). Text repeated over
+// and over (high compression ratio) is a known Whisper loop.
+export function isHeard(s) {
+  if (!String(s.text || "").trim() || isMadeUp(s.text)) return false;
+  if (s.compression_ratio > 2.4) return false;
+  const noSpeech = s.no_speech_prob ?? 0;
+  if (Number.isFinite(s.avg_logprob)) return !(noSpeech > 0.6 && s.avg_logprob < -1);
+  return !(noSpeech > 0.8);
+}
+
+// Fills the gaps of one recognition (with the voice filter) with what a second
+// one (without it) heard there. Pieces are { start, end, text }.
+export function fillGaps(main, extra) {
+  const overlap = (a, b) => Math.max(0, Math.min(a.end, b.end) - Math.max(a.start, b.start));
+  const added = extra.filter((x) => {
+    const len = Math.max(0.01, x.end - x.start);
+    return main.every((m) => overlap(m, x) < 0.3 * len);
+  });
+  return [...main, ...added].sort((a, b) => a.start - b.start);
+}
