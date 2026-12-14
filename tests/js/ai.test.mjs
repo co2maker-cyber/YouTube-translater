@@ -234,3 +234,10 @@ test("listen: without the AI key the site translates; checks input and limits", 
   const noAI = await listenCall(makeEnv(), { target: "ko", audio: wavB64(3) });
   assert.equal(noAI.data.code, "no_ai");
 });
+
+test("listen: whole files are translated more carefully than live listening", async () => {
+  claudeCalls = []; claudeMode = "ok";
+  const { env } = aiEnv();
+  await listenCall(env, { v: "dQw4w9WgXcQ", target: "ko", offset: 0, audio: wavB64(6), quality: "file", lang: "en" });
+  assert.equal(claudeCalls[0].output_config.effort, "medium");
+});
