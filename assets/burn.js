@@ -48,9 +48,31 @@ export function wrapText(ctx, text, maxWidth) {
   return lines;
 }
 
+// Hides the subtitles that are part of the picture: the band from cover.bottom
+// to cover.bottom + cover.height (fractions of the height, from the bottom) is
+// blurred and darkened, or painted black.
+export function drawCover(ctx, video, w, h, cover) {
+  if (!cover || cover.style === "off") return;
+  const y = Math.round(h * (1 - cover.bottom - cover.height)), bh = Math.round(h * cover.height);
+  if (cover.style === "black") { ctx.fillStyle = "#000"; ctx.fillRect(0, y, w, bh); return; }
+  const blur = Math.max(4, Math.round(h / 40)), m = blur * 2;
+  // Blur a slightly taller strip so the band's edges don't fade to clear.
+  const top = Math.max(0, y - m), bottom = Math.min(h, y + bh + m);
+  const sy = (top / h) * video.videoHeight, sh = ((bottom - top) / h) * video.videoHeight;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, y, w, bh); ctx.clip();
+  ctx.filter = `blur(${blur}px) brightness(0.75)`;
+  ctx.drawImage(video, 0, sy, video.videoWidth, sh, 0, top, w, bottom - top);
+  ctx.filter = "none";
+  ctx.fillStyle = "rgba(0,0,0,0.2)";
+  ctx.fillRect(0, y, w, bh);
+  ctx.restore();
+}
+
 // Draws one subtitle like the on-screen overlay: original (yellow, smaller)
-// above the translation (white, bold), each on a dark rounded box.
-export function drawSubtitle(ctx, seg, w, h, { mode = "both", size = 24 } = {}) {
+// above the translation (white, bold), each on a dark rounded box. With a cover
+// band the subtitle sits in the middle of it.
+export function drawSubtitle(ctx, seg, w, h, { mode = "both", size = 24, cover = null } = {}) {
   if (!seg || mode === "off") return;
   const scale = h / 540; // size is set for a ~540 px tall player
   const trPx = Math.round(size * scale), orPx = Math.round(size * 0.72 * scale);
@@ -68,7 +90,9 @@ export function drawSubtitle(ctx, seg, w, h, { mode = "both", size = 24 } = {}) 
   });
   const gap = Math.round(4 * scale), padY = Math.round(2 * scale) + 2;
   const total = laid.reduce((n, b) => n + b.lines.length * b.lineH + padY * 2, 0) + gap * (laid.length - 1);
-  let y = Math.round(h * 0.91) - total;
+  let y = cover && cover.style !== "off"
+    ? Math.round(h * (1 - cover.bottom - cover.height / 2) - total / 2)
+    : Math.round(h * 0.91) - total;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   for (const b of laid) {
@@ -170,6 +194,7 @@ export function burnSubtitles(file, opts) {
 
     const draw = () => {
       ctx.drawImage(video, 0, 0, w, h);
+      drawCover(ctx, video, w, h, opts.cover);
       drawSubtitle(ctx, segmentAt(opts.segments, video.currentTime - (opts.offset || 0)), w, h, opts);
       opts.onProgress?.(video.duration ? video.currentTime / video.duration : 0);
     };

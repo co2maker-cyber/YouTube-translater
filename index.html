@@ -61,6 +61,7 @@
       <div id="stage" class="stage">
         <div id="player"></div>
         <video id="local-video" playsinline controls controlslist="nofullscreen" hidden></video>
+        <div id="cover" class="cover" aria-hidden="true"></div>
         <div id="overlay" class="overlay"><div id="cap-orig" class="cap orig"></div><div id="cap-tr" class="cap tr"></div></div>
         <div class="fs-bar" id="fs-bar">
           <select id="fs-mode" aria-label="자막 표시">
@@ -68,6 +69,11 @@
             <option value="both">번역 + 원문</option>
             <option value="orig">원문만</option>
             <option value="off">자막 끄기</option>
+          </select>
+          <select id="fs-cover" aria-label="원래 자막 가리기">
+            <option value="off">원래 자막 그대로</option>
+            <option value="blur">원래 자막 흐리게</option>
+            <option value="black">원래 자막 검게</option>
           </select>
           <button type="button" id="fs-smaller" aria-label="자막 작게">가−</button>
           <button type="button" id="fs-bigger" aria-label="자막 크게">가+</button>
@@ -94,6 +100,18 @@
         <span class="spacer"></span>
         <button id="dl-srt" type="button">SRT 저장</button>
         <button id="dl-vtt" type="button">VTT 저장</button>
+      </div>
+      <div class="cover-bar">
+        <label>🩹 영상에 있는 자막 가리기
+          <select id="cover-style">
+            <option value="off">안 가림</option>
+            <option value="blur">흐리게</option>
+            <option value="black">검은 띠</option>
+          </select>
+        </label>
+        <label>위치(아래에서) <input id="cover-pos" type="range" min="0" max="60" value="4"></label>
+        <label>높이 <input id="cover-h" type="range" min="4" max="40" value="16"></label>
+        <span class="hint">영상 화면에 박혀 있는 원래 자막을 가리고, 그 자리에 번역 자막을 띄웁니다. 막대를 움직여 원래 자막이 있는 곳에 맞추세요. 자막 입힌 영상을 저장할 때도 똑같이 가려집니다.</span>
       </div>
       <div class="burn-bar">
         <span class="burn-title">🎬 자막 입힌 영상 저장</span>

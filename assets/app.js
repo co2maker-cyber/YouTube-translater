@@ -172,6 +172,7 @@ async function startLive() {
       $("listen").classList.remove("on");
       $("listen").textContent = "🎧 소리 듣고 번역 (실시간)";
       $("listen-status").textContent = err ? `멈췄습니다: ${err.message}` : `멈췄습니다. 들은 ${result.segments.length}줄은 저장되어 다음에 바로 나옵니다.`;
+      if (err) notify("실시간 소리 번역이 멈췄습니다", err.message);
     },
   });
   try {
@@ -197,17 +198,25 @@ async function startMediaFile() {
   state.live?.stop();
   const job = ++state.job;
   const target = $("target").value;
+  askNotify();
+  let videoId = null;
   try {
-    const videoId = engine.extractVideoId(url);
+    videoId = engine.extractVideoId(url);
     loadVideo(videoId);
     setBusy(true, "파일의 소리를 읽는 중…");
-    const result = await listen.transcribeFile(relay, f, { v: videoId, target },
-      (d, t) => { if (job === state.job) setBusy(true, `소리를 알아듣고 번역하는 중… (${d}/${t})`, d / t); });
+    const key = listenKey(videoId, target);
+    const before = readCache(key);
+    const save = (r) => { writeCache(key, r); if (job === state.job) showResult(r); };
+    const result = await transcribeUntilDone(relay, f, { v: videoId, target, resume: before?.from === "audio" && before.complete === false ? before : null },
+      job, save, "소리를 알아듣고 번역하는 중…");
+    if (result.complete) notify("자막을 다 만들었습니다", `${f.name} · 자막 ${result.segments.length}줄`);
+    else notify("자막 만들기가 일부 구간에서 멈췄습니다", result.notice || f.name);
     if (job !== state.job) return;
-    writeCache(listenKey(videoId, target), result);
     showResult(result);
     history.replaceState(null, "", `?v=${videoId}&lang=${target}`);
   } catch (e) {
+    if (e.cancelled) return;
+    notify("자막 만들기가 멈췄습니다", `${f.name} · ${e.message || e}`);
     if (job === state.job) showError(e.message || String(e));
   } finally {
     if (job === state.job) setBusy(false);
@@ -239,23 +248,29 @@ async function startBurn() {
       sink = null; // can't write to disk here: keep it in memory (shorter videos only)
     }
   }
+  askNotify();
   $("burn-link").hidden = true;
   $("burn").disabled = true;
   $("burn-cancel").hidden = false;
   const started = performance.now();
   burning = burn.burnSubtitles(f, {
     segments: state.segments, mode: $("mode").value, size: +$("size").value, offset: state.offset, sink,
+    cover: (({ style, pos, height }) => (style === "off" ? null : { style, bottom: pos / 100, height: height / 100 }))(readCover()),
     onProgress: (p) => {
       const el = (performance.now() - started) / 1000;
       const left = p > 0.02 ? el / p - el : null;
       status(`만드는 중… ${Math.round(p * 100)}%${left != null ? ` · 남은 시간 약 ${engine.formatDuration(left)}` : ""} · 이 탭을 띄워 둔 채 기다려 주세요.`);
     },
-    onHidden: (hidden) => { if (hidden) document.title = "⏸ 영상 만들기 일시정지"; else document.title = "YouTube 번역 자막"; },
+    onHidden: (hidden) => {
+      if (hidden) { document.title = "⏸ 영상 만들기 일시정지"; notify("자막 입힌 영상 만들기가 일시정지됐습니다", "이 탭이 화면에서 가려졌습니다. 탭을 다시 띄우면 이어서 만듭니다."); }
+      else document.title = BASE_TITLE;
+    },
   });
   try {
     const { blob, ext, saved, size } = await burning.promise;
     if (saved) {
       status(`다 만들어서 고른 곳에 저장했습니다 (${(size / 1048576).toFixed(1)}MB, ${ext.toUpperCase()}).`);
+      notify("자막 입힌 영상을 다 만들었습니다", `${name} · ${(size / 1048576).toFixed(1)}MB`);
     } else {
       const a = $("burn-link");
       if (a.href) URL.revokeObjectURL(a.href);
@@ -263,15 +278,17 @@ async function startBurn() {
       a.download = name.replace(/\.[^.]+$/, `.${ext}`);
       a.hidden = false;
       status(`다 만들었습니다 (${(blob.size / 1048576).toFixed(1)}MB, ${ext.toUpperCase()}). '영상 저장'을 누르세요.`);
+      notify("자막 입힌 영상을 다 만들었습니다", "'영상 저장'을 누르세요.");
     }
   } catch (e) {
     sink?.abort().catch(() => {}); // don't leave a half-made file
     status(e.cancelled ? "취소했습니다." : `만들지 못했습니다: ${e.message}`);
+    if (!e.cancelled) notify("자막 입힌 영상 만들기가 멈췄습니다", e.message);
   } finally {
     burning = null;
     $("burn").disabled = false;
     $("burn-cancel").hidden = true;
-    document.title = "YouTube 번역 자막";
+    if (document.hasFocus()) document.title = BASE_TITLE;
   }
 }
 $("burn-cancel").addEventListener("click", () => burning?.cancel());
@@ -506,17 +523,21 @@ async function startVideoFile() {
   history.replaceState(null, "", location.pathname);
   const key = fileKey(f, target);
   const cached = readCache(key);
-  if (cached?.segments?.length) { showResult(cached); return; }
-  setBusy(true, "파일의 소리를 읽는 중…");
+  // Finished before: show it. Stopped halfway (server error, daily limit): go on from there.
+  if (cached?.segments?.length && cached.complete !== false) { showResult(cached); return; }
+  if (cached?.segments?.length) showResult(cached);
+  askNotify();
+  setBusy(true, cached ? "멈췄던 곳부터 이어서 합니다…" : "파일의 소리를 읽는 중…");
+  const save = (r) => { r.file_name = f.name; writeCache(key, r); if (job === state.job) showResult(r); };
   try {
-    const result = await listen.transcribeFile(relay, f, { v: "", target },
-      (d, t) => { if (job === state.job) setBusy(true, `소리를 알아듣고 번역하는 중… (${d}/${t}) · 다 되기 전에도 영상을 재생해 볼 수 있습니다`, d / t); });
-    if (job !== state.job) return;
-    result.file_name = f.name;
-    writeCache(key, result);
-    showResult(result);
+    const result = await transcribeUntilDone(relay, f, { v: "", target, resume: cached }, job, save, "소리를 알아듣고 번역하는 중…");
+    if (result.notice && job === state.job) showError(result.notice);
+    if (result.complete) notify("자막을 다 만들었습니다", `${f.name} · 자막 ${result.segments.length}줄`);
+    else notify("자막 만들기가 일부 구간에서 멈췄습니다", result.notice || f.name);
   } catch (e) {
-    if (job === state.job) showError(e.message || String(e));
+    if (e.cancelled) return;
+    const msg = `${e.message || e}${e.partial?.segments?.length ? " 지금까지 된 자막은 저장했습니다. 같은 파일로 다시 누르면 이어서 합니다." : ""}`;
+    if (job === state.job) { showError(msg); notify("자막 만들기가 멈췄습니다", `${f.name} · ${msg}`); }
   } finally {
     if (job === state.job) setBusy(false);
   }
@@ -593,7 +614,106 @@ function filterTranscript() {
   for (const li of $("transcript").children) li.classList.toggle("hidden", !!q && !li.textContent.toLowerCase().includes(q));
 }
 
+// ------------------------------------------------------------- notifications
+// Long jobs (a film's subtitles, burning them in) run while the user is elsewhere:
+// when one stops or finishes, show a desktop notification and mark the tab title.
+function askNotify() {
+  try { if ("Notification" in window && Notification.permission === "default") Notification.requestPermission().catch(() => {}); } catch { /* not supported */ }
+}
+const BASE_TITLE = "YouTube 번역 자막";
+function notify(title, body = "") {
+  if (!document.hasFocus()) {
+    document.title = `🔔 ${title}`;
+    window.addEventListener("focus", () => { if (document.title === `🔔 ${title}`) document.title = BASE_TITLE; }, { once: true });
+  }
+  try {
+    if ("Notification" in window && Notification.permission === "granted") {
+      const n = new Notification(title, { body, tag: "ytt-job", renotify: true });
+      n.onclick = () => { window.focus(); n.close(); };
+    }
+  } catch { /* phones need a service worker for notifications: the title mark is enough there */ }
+}
+
+// ------------------------------------------------------------- keep going until done
+// A film's subtitles are made piece by piece. Pieces the server failed on are tried
+// again after a pause, and when today's allowance runs out the work waits for the
+// daily reset (09:00 in Korea, 00:00 UTC). It goes on as long as this tab stays open.
+const RETRY_WAIT_MIN = window.__yttTest?.retryWaitMin || [1, 2, 5, 10, 10, 15, 15, 30, 30, 30, 60, 60];
+function msUntilDailyReset() {
+  if (window.__yttTest?.dailyWaitMs != null) return window.__yttTest.dailyWaitMs; // tests only
+  const now = new Date();
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 2) - now.getTime(); // 2 minutes after
+}
+function clockIn(ms) {
+  return new Date(Date.now() + ms).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+}
+async function transcribeUntilDone(relay, f, opts, job, save, label) {
+  let resume = opts.resume || null, round = 0;
+  const progress = (d, t) => { if (job === state.job) setBusy(true, `${label} (${d}/${t}) · 나온 자막부터 바로 볼 수 있습니다`, d / t); };
+  for (;;) {
+    let wait, why;
+    try {
+      const result = await listen.transcribeFile(relay, f, { ...opts, resume }, progress, save);
+      save(result);
+      if (result.complete || round >= RETRY_WAIT_MIN.length) return result;
+      resume = result;
+      wait = RETRY_WAIT_MIN[round++] * 60000;
+      why = result.notice || "일부 구간을 인식하지 못했습니다.";
+    } catch (e) {
+      if (e.partial) { save(e.partial); resume = e.partial; }
+      const retryable = e.code === "daily" || (e.partial && !e.partial.complete && e.code !== "no_ai");
+      if (!retryable || round >= RETRY_WAIT_MIN.length) throw e;
+      if (e.code === "daily") wait = msUntilDailyReset();
+      else wait = RETRY_WAIT_MIN[round++] * 60000;
+      why = e.message || String(e);
+    }
+    if (job !== state.job) throw Object.assign(new Error("다른 작업을 시작해서 멈췄습니다."), { cancelled: true });
+    const when = clockIn(wait);
+    notify("자막 만들기가 멈췄습니다", `${f.name} · ${why} ${when}에 자동으로 이어서 합니다.`);
+    setBusy(true, `멈췄습니다: ${why} ${when}에 자동으로 이어서 합니다. 이 탭을 열어 두세요.`);
+    // Wait, but give up as soon as another job starts on this page.
+    const until = Date.now() + wait;
+    while (Date.now() < until) {
+      if (job !== state.job) throw Object.assign(new Error("다른 작업을 시작해서 멈췄습니다."), { cancelled: true });
+      await new Promise((ok) => setTimeout(ok, Math.min(30000, until - Date.now())));
+    }
+    if (job === state.job) setBusy(true, `${label} 다시 시작합니다…`);
+  }
+}
+
 // ------------------------------------------------------------- display options
+// Subtitles that are part of the video picture can't be erased, but they can be
+// hidden under a blurred or black band, with the translation shown on top.
+const COVER_STYLES = ["off", "blur", "black"];
+function readCover() {
+  const c = readCache("cover") || {};
+  return { style: COVER_STYLES.includes(c.style) ? c.style : "off", pos: Number.isFinite(c.pos) ? c.pos : 4, height: Number.isFinite(c.height) ? c.height : 16 };
+}
+let coverAdjustTimer = 0;
+function setCover(change = {}, adjusting = false) {
+  const c = { ...readCover(), ...change };
+  c.pos = Math.min(60, Math.max(0, c.pos)); c.height = Math.min(40, Math.max(4, c.height));
+  localStorage.setItem("cover", JSON.stringify(c));
+  $("cover-style").value = c.style; $("fs-cover").value = c.style;
+  $("cover-pos").value = c.pos; $("cover-h").value = c.height;
+  const st = $("stage");
+  st.style.setProperty("--cover-bottom", `${c.pos}%`);
+  st.style.setProperty("--cover-h", `${c.height}%`);
+  st.classList.remove("cover-blur", "cover-black");
+  if (c.style !== "off") st.classList.add(`cover-${c.style}`);
+  st.classList.toggle("covered", c.style !== "off");
+  // While the band is moved, outline it so it can be lined up with the old subtitles.
+  if (adjusting) {
+    st.classList.add("cover-adjust");
+    clearTimeout(coverAdjustTimer);
+    coverAdjustTimer = setTimeout(() => st.classList.remove("cover-adjust"), 1500);
+  }
+}
+$("cover-style").addEventListener("change", () => setCover({ style: $("cover-style").value }, true));
+$("fs-cover").addEventListener("change", () => setCover({ style: $("fs-cover").value }));
+$("cover-pos").addEventListener("input", () => setCover({ pos: +$("cover-pos").value }, true));
+$("cover-h").addEventListener("input", () => setCover({ height: +$("cover-h").value }, true));
+
 function setMode(m) {
   $("mode").value = m; $("fs-mode").value = m;
   $("overlay").classList.remove("mode-tr", "mode-both", "mode-orig", "mode-off");
@@ -740,6 +860,7 @@ function showError(msg, link, linkText = " 번역 실행하러 가기 →") {
 function hideError() { $("error").hidden = true; }
 
 setMode(localStorage.getItem("mode") || "both");
+setCover();
 setSize(+(localStorage.getItem("size") || 24));
 
 // For debugging in the console / tests.

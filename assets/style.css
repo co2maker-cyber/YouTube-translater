@@ -134,3 +134,11 @@ body.no-scroll { overflow: hidden; }
 .site-footer { margin: 32px 0 16px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; text-align: center; }
 .site-footer summary { cursor: pointer; }
 .site-footer ol { list-style: none; padding: 0; margin: 8px auto 0; max-width: 640px; text-align: left; line-height: 1.7; }
+/* Covering subtitles that are part of the video picture */
+.cover { position: absolute; left: 0; right: 0; bottom: var(--cover-bottom, 4%); height: var(--cover-h, 16%); display: none; pointer-events: none; z-index: 1; }
+.stage.cover-blur .cover { display: block; -webkit-backdrop-filter: blur(14px) brightness(.75); backdrop-filter: blur(14px) brightness(.75); background: rgba(0,0,0,.2); }
+.stage.cover-black .cover { display: block; background: #000; }
+.stage.cover-adjust .cover { display: block; outline: 2px dashed var(--accent-2); outline-offset: -2px; }
+.stage.covered .overlay { bottom: calc(var(--cover-bottom, 4%) + var(--cover-h, 16%) / 2); transform: translateY(50%); z-index: 2; }
+.cover-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; color: var(--muted); font-size: 14px; }
+.cover-bar .hint { flex-basis: 100%; margin: 0; }

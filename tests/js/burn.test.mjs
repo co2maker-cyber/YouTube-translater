@@ -20,3 +20,14 @@ test("wrapText keeps the line breaks of 2-line movie subtitles", () => {
   const ctx = { measureText: (s) => ({ width: s.length * 10 }) };
   assert.deepEqual(wrapText(ctx, "제 말은\n이게 된다는 거예요", 1000), ["제 말은", "이게 된다는 거예요"]);
 });
+
+test("drawCover paints the band where the old subtitles are", async () => {
+  const { drawCover } = await import("../../assets/burn.js");
+  const calls = [];
+  const ctx = { fillRect: (...a) => calls.push(a), set fillStyle(v) { calls.push(["style", v]); } };
+  drawCover(ctx, { videoWidth: 1280, videoHeight: 720 }, 1280, 720, { style: "black", bottom: 0.04, height: 0.16 });
+  assert.deepEqual(calls, [["style", "#000"], [0, 576, 1280, 115]]);
+  calls.length = 0;
+  drawCover(ctx, {}, 1280, 720, null);
+  assert.equal(calls.length, 0, "no cover: nothing drawn");
+});
