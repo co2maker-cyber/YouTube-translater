@@ -306,7 +306,7 @@ export async function transcribeFile(relayBase, file, { v, target, resume = null
   const kept = resume?.segments || []; // lines of the pieces done before
   const heard = [];
   const results = [], failed = [];
-  let next = 0, done = 0, lang = resume?.source_lang || "", notice = "", engine = resume?.engine || "none", fatal = null;
+  let next = 0, done = 0, lang = resume?.source_lang || "", notice = "", engine = resume?.engine || "none", fatal = null, exhausted = false;
   const snapshot = (finished) => ({
     video_id: v, source_lang: lang || null, target_lang: target, engine, from: "audio",
     segments: [...kept, ...heard.flat()].sort((a, b) => a.start - b.start),
@@ -314,13 +314,13 @@ export async function transcribeFile(relayBase, file, { v, target, resume = null
       ? `${failed.length}개 구간(${failed.slice(0, 5).map((s) => formatClock(s)).join(", ")}${failed.length > 5 ? " 등" : ""})은 서버 오류로 인식하지 못했습니다. 같은 파일로 다시 누르면 그 구간만 다시 합니다.`
       : notice,
     done: [...doneBefore, ...results.filter((r) => r && !r.skipped).map((r) => r.at)],
-    complete: finished && !failed.length,
+    complete: finished && exhausted && !fatal && !failed.length,
   });
   const work = async () => {
     while (!fatal) {
       const i = next++;
       const { value: chunk, done: end } = await it.next();
-      if (end) return;
+      if (end) { exhausted = true; return; }
       const at = key(chunk.offset);
       if (doneBefore.has(at)) {
         results[i] = { at, skipped: true, segments: kept.filter((s) => s.start >= chunk.offset && s.start < chunk.offset + chunk.samples.length / RATE) };
