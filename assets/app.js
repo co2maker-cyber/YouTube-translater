@@ -1,6 +1,7 @@
 import * as engine from "./engine.js";
 import * as listen from "./listen.js";
 import * as burn from "./burn.js";
+import { VERSIONS } from "./version.js";
 
 const $ = (id) => document.getElementById(id);
 const CFG = window.APP_CONFIG || {};
@@ -21,12 +22,24 @@ async function init() {
   // Translations saved before the movie-style subtitles (old key names) are thrown away.
   Object.keys(localStorage).filter((k) => /^ytt:(ai|listen|file):/.test(k)).forEach((k) => localStorage.removeItem(k));
   renderLibrary();
+  renderVersions();
 
   const params = new URLSearchParams(location.search);
   if (params.get("v")) {
     $("url").value = `https://www.youtube.com/watch?v=${params.get("v")}`;
     if (params.get("lang")) $("target").value = params.get("lang");
     start();
+  }
+}
+
+// Bottom of the page: current version, and every update when opened.
+function renderVersions() {
+  const [now] = VERSIONS;
+  $("version-now").textContent = `버전 v${now.version} · ${now.date} 업데이트`;
+  for (const v of VERSIONS) {
+    const li = document.createElement("li");
+    li.textContent = `v${v.version} (${v.date}) ${v.note}`;
+    $("version-list").append(li);
   }
 }
 
