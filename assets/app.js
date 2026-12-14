@@ -507,17 +507,20 @@ async function startVideoFile() {
   history.replaceState(null, "", location.pathname);
   const key = fileKey(f, target);
   const cached = readCache(key);
-  if (cached?.segments?.length) { showResult(cached); return; }
-  setBusy(true, "파일의 소리를 읽는 중…");
+  // Finished before: show it. Stopped halfway (server error, daily limit): go on from there.
+  if (cached?.segments?.length && cached.complete !== false) { showResult(cached); return; }
+  if (cached?.segments?.length) showResult(cached);
+  setBusy(true, cached ? "멈췄던 곳부터 이어서 합니다…" : "파일의 소리를 읽는 중…");
+  const save = (r) => { r.file_name = f.name; writeCache(key, r); if (job === state.job) showResult(r); };
   try {
-    const result = await listen.transcribeFile(relay, f, { v: "", target },
-      (d, t) => { if (job === state.job) setBusy(true, `소리를 알아듣고 번역하는 중… (${d}/${t}) · 다 되기 전에도 영상을 재생해 볼 수 있습니다`, d / t); });
-    if (job !== state.job) return;
-    result.file_name = f.name;
-    writeCache(key, result);
-    showResult(result);
+    const result = await listen.transcribeFile(relay, f, { v: "", target, resume: cached },
+      (d, t) => { if (job === state.job) setBusy(true, `소리를 알아듣고 번역하는 중… (${d}/${t}) · 나온 자막부터 바로 볼 수 있습니다`, d / t); },
+      save);
+    save(result);
+    if (result.notice && job === state.job) showError(result.notice);
   } catch (e) {
-    if (job === state.job) showError(e.message || String(e));
+    if (e.partial?.segments?.length) save(e.partial);
+    if (job === state.job) showError(`${e.message || e}${e.partial?.segments?.length ? " 지금까지 된 자막은 저장했습니다. 같은 파일로 다시 누르면 이어서 합니다." : ""}`);
   } finally {
     if (job === state.job) setBusy(false);
   }

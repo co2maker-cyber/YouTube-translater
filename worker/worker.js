@@ -144,7 +144,8 @@ async function handleTranslate(request, env, ctx, url) {
 }
 
 // ------------------------------------------------------------- speech recognition
-function wavSeconds(bytes) {
+// bytes: the start of the file (header); total: the whole file's length in bytes.
+function wavSeconds(bytes, total = bytes.length) {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tag = (o) => String.fromCharCode(...bytes.subarray(o, o + 4));
   if (bytes.length < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
@@ -153,15 +154,17 @@ function wavSeconds(bytes) {
   while (o + 8 <= bytes.length) {
     const id = tag(o), len = dv.getUint32(o + 4, true);
     if (id === "fmt ") { channels = dv.getUint16(o + 10, true); rate = dv.getUint32(o + 12, true); bits = dv.getUint16(o + 22, true); }
-    if (id === "data") { dataLen = Math.min(len, bytes.length - o - 8); break; }
+    if (id === "data") { dataLen = Math.min(len, total - o - 8); break; }
     o += 8 + len + (len % 2);
   }
   if (!rate || !channels || !bits) return null;
   return dataLen / (rate * channels * (bits / 8));
 }
 
-function base64ToBytes(b64) {
-  const bin = atob(b64);
+// Only the header is decoded: turning the whole ~2 MB chunk into bytes costs CPU
+// time the Workers free plan (about 10 ms a request) can't spare.
+function base64Head(b64, bytes = 4096) {
+  const bin = atob(b64.slice(0, Math.ceil(bytes / 3) * 4));
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
@@ -182,8 +185,9 @@ async function handleListen(request, env) {
   if (lang && !LANG_RE.test(lang)) return json({ error: "올바른 언어 코드가 아닙니다." }, 400, headers);
   if (typeof audio !== "string" || !audio) return json({ error: "오디오가 없습니다." }, 400, headers);
   let bytes;
-  try { bytes = base64ToBytes(audio); } catch { return json({ error: "오디오를 해석하지 못했습니다." }, 400, headers); }
-  const seconds = wavSeconds(bytes);
+  try { bytes = base64Head(audio); } catch { return json({ error: "오디오를 해석하지 못했습니다." }, 400, headers); }
+  const pad = audio.endsWith("==") ? 2 : audio.endsWith("=") ? 1 : 0;
+  const seconds = wavSeconds(bytes, Math.floor(audio.length / 4) * 3 - pad);
   if (seconds == null) return json({ error: "16kHz WAV 오디오만 받습니다." }, 400, headers);
   if (seconds > MAX_CHUNK_SECONDS + 1) return json({ error: `오디오 조각은 ${MAX_CHUNK_SECONDS}초까지입니다.` }, 413, headers);
 

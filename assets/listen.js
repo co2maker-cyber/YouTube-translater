@@ -63,20 +63,25 @@ export function quietCut(samples, rate = RATE, searchSec = 3) {
 }
 
 // ------------------------------------------------------------- one chunk
-export const LISTEN_RETRY = { tries: 3, waitMs: 15000 };
+// waitMs: after "too many requests"; failWaitsMs: after a server error or a
+// dropped connection (the server sometimes fails one request and serves the next).
+export const LISTEN_RETRY = { tries: 3, waitMs: 15000, failWaitsMs: [3000, 10000, 25000] };
 export async function listenChunk(relayBase, { v, target, offset, samples, context = [], lang = "" }) {
   const body = JSON.stringify({ v, target, offset, lang, context, audio: bytesToBase64(encodeWav(samples)) });
-  for (let attempt = 0; ; attempt++) {
-    let r;
+  const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  for (let attempt = 0, failed = 0; ; attempt++) {
+    let r, data = null;
     try {
       r = await fetch(new URL("api/listen", relayBase), { method: "POST", headers: { "Content-Type": "application/json" }, body });
-    } catch {
-      throw Object.assign(new Error("음성 인식 서버(Cloudflare)에 연결할 수 없습니다."), { relayDown: true });
+      data = await r.json().catch(() => null);
+    } catch { r = null; }
+    if (!data || (r.status >= 500 && !data.segments)) {
+      if (failed < LISTEN_RETRY.failWaitsMs.length) { await sleep(LISTEN_RETRY.failWaitsMs[failed++]); continue; }
+      if (!r) throw Object.assign(new Error("음성 인식 서버(Cloudflare)에 연결할 수 없습니다."), { relayDown: true });
+      if (!data) throw Object.assign(new Error(`음성 인식 서버가 응답하지 않습니다 (${r.status}).`), { relayDown: true });
     }
-    const data = await r.json().catch(() => null);
-    if (!data) throw Object.assign(new Error(`음성 인식 서버가 응답하지 않습니다 (${r.status}).`), { relayDown: true });
     // Too many chunks per minute: wait and send again.
-    if (r.status === 429 && data.code === "rate" && attempt < LISTEN_RETRY.tries) { await new Promise((ok) => setTimeout(ok, LISTEN_RETRY.waitMs)); continue; }
+    if (r.status === 429 && data.code === "rate" && attempt < LISTEN_RETRY.tries) { await sleep(LISTEN_RETRY.waitMs); continue; }
     if (!r.ok) throw Object.assign(new Error(data.error || `음성 인식 실패 (${r.status})`), { code: data.code });
     // No AI key on the site, or Claude failed for this chunk: machine-translate it here.
     if (data.engine === null && data.segments.length) {
@@ -288,31 +293,70 @@ export async function fileAudioChunks(file) {
   return { duration: samples.length / RATE, chunks: splitChunks(samples) };
 }
 
-export async function transcribeFile(relayBase, file, { v, target }, onProgress) {
+// Recognizes and translates the whole file. A piece that keeps failing is
+// skipped (listed in `failed`) instead of stopping a two-hour film halfway.
+// opts.resume: an earlier, unfinished result for the same file: pieces it already
+// has are not sent again. onPartial(result) gets the result so far after each piece.
+export async function transcribeFile(relayBase, file, { v, target, resume = null }, onProgress, onPartial) {
   const { duration, chunks } = await fileAudioChunks(file);
   const it = chunks[Symbol.asyncIterator] ? chunks[Symbol.asyncIterator]() : chunks[Symbol.iterator]();
   const expected = Math.max(1, Math.ceil((duration || 60) / 60));
-  const results = [];
-  let next = 0, done = 0, lang = "", notice = "", engine = "none";
+  const key = (offset) => offset.toFixed(2);
+  const doneBefore = new Set(resume?.done || []);
+  const kept = resume?.segments || []; // lines of the pieces done before
+  const heard = [];
+  const results = [], failed = [];
+  let next = 0, done = 0, lang = resume?.source_lang || "", notice = "", engine = resume?.engine || "none", fatal = null;
+  const snapshot = (finished) => ({
+    video_id: v, source_lang: lang || null, target_lang: target, engine, from: "audio",
+    segments: [...kept, ...heard.flat()].sort((a, b) => a.start - b.start),
+    notice: failed.length
+      ? `${failed.length}개 구간(${failed.slice(0, 5).map((s) => formatClock(s)).join(", ")}${failed.length > 5 ? " 등" : ""})은 서버 오류로 인식하지 못했습니다. 같은 파일로 다시 누르면 그 구간만 다시 합니다.`
+      : notice,
+    done: [...doneBefore, ...results.filter((r) => r && !r.skipped).map((r) => r.at)],
+    complete: finished && !failed.length,
+  });
   const work = async () => {
-    for (;;) {
+    while (!fatal) {
       const i = next++;
       const { value: chunk, done: end } = await it.next();
       if (end) return;
-      // Earlier chunk's last lines (if already done) keep names and tone consistent.
+      const at = key(chunk.offset);
+      if (doneBefore.has(at)) {
+        results[i] = { at, skipped: true, segments: kept.filter((s) => s.start >= chunk.offset && s.start < chunk.offset + chunk.samples.length / RATE) };
+        onProgress?.(++done, Math.max(expected, done));
+        continue;
+      }
+      // Earlier piece's last lines (if already done) keep names and tone consistent.
       const context = (results[i - 1]?.segments || []).slice(-6).map((s) => s.text);
-      const r = await listenChunk(relayBase, { v, target, offset: chunk.offset, samples: chunk.samples, context, lang });
-      lang = lang || r.language || "";
-      if (r.notice) notice = r.notice;
-      if (r.engine && r.engine !== "none") engine = r.engine;
-      results[i] = r;
+      try {
+        const r = await listenChunk(relayBase, { v, target, offset: chunk.offset, samples: chunk.samples, context, lang });
+        lang = lang || r.language || "";
+        if (r.notice) notice = r.notice;
+        if (r.engine && r.engine !== "none") engine = r.engine;
+        results[i] = { at, segments: r.segments };
+        heard.push(r.segments);
+      } catch (e) {
+        // Out of today's allowance, or the site has no speech recognition: stop, keep what we have.
+        if (e.code === "daily" || e.code === "no_ai") { fatal = e; return; }
+        failed.push(chunk.offset);
+      }
       onProgress?.(++done, Math.max(expected, done));
+      onPartial?.(snapshot(false));
     }
   };
   await Promise.all([work(), work()]);
-  const segments = results.filter(Boolean).flatMap((r) => r.segments).sort((a, b) => a.start - b.start);
-  if (!segments.length) throw new Error("파일에서 말소리를 찾지 못했습니다.");
-  return { video_id: v, source_lang: lang || null, target_lang: target, engine, segments, notice, from: "audio" };
+  const result = snapshot(true);
+  if (fatal) throw Object.assign(fatal, { partial: result });
+  if (!result.segments.length) {
+    throw Object.assign(new Error(failed.length ? `음성 인식 서버 오류로 인식하지 못했습니다. 잠시 뒤 다시 눌러 주세요.` : "파일에서 말소리를 찾지 못했습니다."), { partial: result });
+  }
+  return result;
+}
+
+function formatClock(sec) {
+  const s = Math.floor(sec), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}` : `${m}:${String(s % 60).padStart(2, "0")}`;
 }
 
 // ------------------------------------------------------------- live tab audio
