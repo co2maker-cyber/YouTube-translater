@@ -21,7 +21,7 @@ You get numbered caption lines from one video. Every id in "translate" must end 
 Cues (timing):
 - Auto-generated captions cut sentences in random places. Read "context_before", "translate" and "context_after" together to understand each full sentence first.
 - Make each cue one natural unit of speech, like a movie subtitle: a short sentence or a clear phrase. Join consecutive caption lines into one cue with "from" and "to" (inclusive ids) when they are pieces of the same short sentence. Use from = to for a line that stands on its own.
-- A cue covers at most 4 caption lines and about 6 seconds of speech. Split a long sentence into several cues at natural pause points instead of making one huge cue.
+- A cue covers at most 4 caption lines (or "max_lines_per_cue" when the request gives it) and about 6 seconds of speech. Split a long sentence into several cues at natural pause points instead of making one huge cue.
 - Cues must be in order, cover every id in "translate" exactly once, never overlap, and never include ids from "context_before" or "context_after" (those are for understanding only).
 - Each cue's text must match what is said during its lines. You may move a word or two between neighbouring cues so the target language's word order flows.
 
@@ -73,7 +73,7 @@ export function makeClient(env) {
 // cue ({start, duration, text, translation}), filler-only cues are dropped.
 export async function translateWithClaude(client, segments, target, source, opts = {}, onProgress) {
   // before: earlier lines (e.g. from the previous audio chunk) given as read-only context.
-  const { model = "claude-opus-5-5", effort = "medium", title = null, before = [] } = opts;
+  const { model = "claude-opus-5-5", effort = "medium", title = null, before = [], maxCueLines = MAX_CUE_LINES } = opts;
   const batches = [];
   for (let i = 0; i < segments.length; i += BATCH) batches.push([i, Math.min(segments.length, i + BATCH)]);
   const cuesOf = new Array(batches.length);
@@ -91,11 +91,12 @@ export async function translateWithClaude(client, segments, target, source, opts
     ],
     translate: lines,
     context_after: range(b, b + CONTEXT_AFTER),
+    max_lines_per_cue: maxCueLines === MAX_CUE_LINES ? undefined : maxCueLines,
   });
   // Keeps a cue only if it fits the batch, is short enough and covers lines no other cue has.
   const accept = (cue, a, b, covered, asked) => {
     const { from, to } = cue;
-    if (!Number.isInteger(from) || !Number.isInteger(to) || from < a || to >= b || to < from || to - from >= MAX_CUE_LINES) return false;
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < a || to >= b || to < from || to - from >= maxCueLines) return false;
     for (let i = from; i <= to; i++) if (covered.has(i) || !asked.has(i)) return false;
     for (let i = from; i <= to; i++) covered.add(i);
     return true;

@@ -161,7 +161,7 @@ async function startLive() {
   const key = listenKey(videoId, target);
   const saved = readCache(key);
   let result = saved && (sameSource(saved) || !saved.segments?.length) ? saved
-    : { video_id: videoId, source_lang: null, source_choice: sourceChoice() || "auto", target_lang: target, engine: "none", segments: [], from: "audio" };
+    : { video_id: videoId, source_lang: null, source_choice: sourceChoice() || "auto", target_lang: target, engine: "none", segments: [], from: "audio", made: listen.AUDIO_RESULT_VERSION };
   // From now on the subtitles come from what is heard.
   showResult(result);
   const live = new listen.LiveListener({
@@ -669,7 +669,7 @@ function filterTranscript() {
 const sourceChoice = () => $("source").value || "";
 // A saved result counts only if it was made with the same spoken-language choice
 // (results from before this choice existed are made again).
-const sameSource = (r) => !!r && (r.source_choice || "") === (sourceChoice() || "auto");
+const sameSource = (r) => !!r && (r.source_choice || "") === (sourceChoice() || "auto") && r.made === listen.AUDIO_RESULT_VERSION;
 
 // ------------------------------------------------------------- notifications
 // Long jobs (a film's subtitles, burning them in) run while the user is elsewhere:

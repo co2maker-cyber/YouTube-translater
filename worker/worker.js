@@ -23,6 +23,7 @@
 import { getCaptions } from "../scripts/youtube.mjs";
 import { LANGUAGES } from "../assets/engine.js";
 import { ClaudeError, makeClient, translateWithClaude } from "./claude.js";
+import { splitSegment } from "./segments.js";
 import { MAX_CHUNK_SECONDS, MAX_LINES, RETRY, WHISPER_MODEL } from "./settings.js";
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -221,10 +222,11 @@ async function handleListen(request, env) {
   const language = asr?.transcription_info?.language || lang || null;
   let segments = (asr?.segments || [])
     .filter((s) => (s.text || "").trim() && !(s.no_speech_prob > 0.6))
+    .flatMap(splitSegment) // long stretches of talk (songs especially) become subtitle-sized pieces
     .map((s) => ({
       start: Math.round((Number(offset) + s.start) * 100) / 100,
       duration: Math.max(0.3, Math.round((s.end - s.start) * 100) / 100),
-      text: s.text.trim(),
+      text: s.text,
       translation: "",
     }));
 
@@ -233,7 +235,7 @@ async function handleListen(request, env) {
     if (env.ANTHROPIC_API_KEY) {
       try {
         segments = await translateWithClaude(makeClient(env), segments, target, language,
-          { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: quality === "file" ? env.CLAUDE_EFFORT || "medium" : env.LISTEN_EFFORT || "low", before });
+          { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: quality === "file" ? env.CLAUDE_EFFORT || "medium" : env.LISTEN_EFFORT || "low", before, maxCueLines: 2 });
         engine = "claude";
       } catch (e) {
         return json({ language, segments, engine: null, error: e.message, code: "translate" }, 200, headers);
