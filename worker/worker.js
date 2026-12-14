@@ -1,7 +1,7 @@
 // Cloudflare Worker: serves the site (index.html, assets/, data/) and relays
 // YouTube captions to browsers, which can't read them directly (no CORS).
 //
-//   GET /api/translate?v=VIDEO_ID&target=ko
+//   GET /api/translate?v=VIDEO_ID&target=ko[&fresh=1]   (fresh: ignore the saved translation)
 //   -> NDJSON stream: {"type":"status"|"progress"|"result"|"error", ...}
 //   Natural translation with Claude, using the site owner's ANTHROPIC_API_KEY
 //   secret. Results are kept in KV so each video is paid for once; new
@@ -85,8 +85,10 @@ async function handleTranslate(request, env, ctx, url) {
   const model = env.CLAUDE_MODEL || "claude-opus-5-5";
   const effort = env.CLAUDE_EFFORT || "medium";
   const kv = env.TRANSLATIONS;
-  const cacheKey = `t1:${model}:${v}:${target}`;
-  const cached = kv && (await kv.get(cacheKey, "json"));
+  // t2: movie-style cues. Translations kept under older keys are no longer used.
+  const cacheKey = `t2:${model}:${v}:${target}`;
+  const fresh = url.searchParams.get("fresh") === "1"; // translate again, replacing the saved one
+  const cached = !fresh && kv && (await kv.get(cacheKey, "json"));
   if (cached) return ndjson([{ type: "result", result: cached }], headers);
 
   // Limits apply only to new (paid) translations.
@@ -113,7 +115,7 @@ async function handleTranslate(request, env, ctx, url) {
     try {
       await send({ type: "status", message: "자막을 가져오는 중…" });
       const data = await withRetry(() => getCaptions(v, "", "")).catch((e) => { throw Object.assign(e, { code: "captions" }); });
-      const segments = data.segments.map(({ start, duration, text }) => ({ start, duration, text, translation: "" }));
+      let segments = data.segments.map(({ start, duration, text }) => ({ start, duration, text, translation: "" }));
       if (segments.length > MAX_LINES) throw new ClaudeError(`영상이 너무 깁니다(자막 ${segments.length}줄). AI 번역은 ${MAX_LINES}줄까지 합니다.`, 413, "too_long_video");
       let used = "claude";
       if (base(data.source_lang) === base(target)) {
@@ -123,7 +125,7 @@ async function handleTranslate(request, env, ctx, url) {
         if (kv) { await kv.put(dayKey, String(usedToday + 1), { expirationTtl: 2 * DAY }); counted = true; }
         await send({ type: "status", message: `AI가 자막 ${segments.length}줄을 자연스럽게 번역하는 중…` });
         const title = await videoTitle(v);
-        await translateWithClaude(makeClient(env), segments, target, data.source_lang, { model, effort, title },
+        segments = await translateWithClaude(makeClient(env), segments, target, data.source_lang, { model, effort, title },
           (done, total) => send({ type: "progress", done, total }));
       }
       const result = { video_id: v, source_lang: data.source_lang, target_lang: target, engine: used, model: used === "claude" ? model : undefined, segments };
@@ -213,7 +215,7 @@ async function handleListen(request, env) {
     return json({ error: `음성 인식에 실패했습니다: ${e.message || e}`, code: "asr" }, 502, headers);
   }
   const language = asr?.transcription_info?.language || lang || null;
-  const segments = (asr?.segments || [])
+  let segments = (asr?.segments || [])
     .filter((s) => (s.text || "").trim() && !(s.no_speech_prob > 0.6))
     .map((s) => ({
       start: Math.round((Number(offset) + s.start) * 100) / 100,
@@ -226,7 +228,7 @@ async function handleListen(request, env) {
   if (segments.length && base(language) !== base(target)) {
     if (env.ANTHROPIC_API_KEY) {
       try {
-        await translateWithClaude(makeClient(env), segments, target, language,
+        segments = await translateWithClaude(makeClient(env), segments, target, language,
           { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: env.LISTEN_EFFORT || "low", before });
         engine = "claude";
       } catch (e) {

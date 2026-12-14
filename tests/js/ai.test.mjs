@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "../../worker/worker.js";
 import { RETRY } from "../../worker/settings.js";
-import { BATCH } from "../../worker/claude.js";
+import { BATCH, translateWithClaude, buildCues } from "../../worker/claude.js";
 RETRY.delayMs = 1;
 
 // 150 caption lines in English for "longvideo01", Korean captions for "korean00001".
@@ -27,7 +27,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (claudeMode === "badkey") return Response.json({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }, { status: 401 });
     // First call answers every id but one, to exercise the "ask again" path.
     const items = payload.translate.filter((t, k) => !(claudeCalls.length === 1 && k === 0));
-    const text = JSON.stringify({ translations: items.map((t) => ({ id: t.id, text: `자연스러운 ${t.text}` })) });
+    const text = JSON.stringify({ cues: items.map((t) => ({ from: t.id, to: t.id, text: `자연스러운 ${t.text}` })) });
     return Response.json({ id: "msg_1", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text }],
       stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } });
   }
@@ -87,6 +87,49 @@ test("translates naturally with Claude, streams progress, caches in KV", async (
   assert.equal(again.events[0].type, "result");
   assert.equal(claudeCalls.length, 0);
   assert.equal([...env.TRANSLATIONS.store.keys()].filter((k) => k.startsWith("day:")).length, 1);
+});
+
+test("fresh=1 throws the saved translation away and translates again", async () => {
+  claudeCalls = []; claudeMode = "ok";
+  const env = makeEnv({ DAILY_LIMIT: "5" });
+  env.TRANSLATIONS.store.set("t2:claude-opus-5-5:longvideo01:ko", JSON.stringify({ video_id: "longvideo01", segments: [{ start: 0, duration: 1, text: "old", translation: "옛 번역" }] }));
+  const cached = await call(env, "/api/translate?v=longvideo01&target=ko");
+  assert.equal(cached.events[0].result.segments[0].translation, "옛 번역");
+  assert.equal(claudeCalls.length, 0);
+  const fresh = await call(env, "/api/translate?v=longvideo01&target=ko&fresh=1");
+  assert.ok(claudeCalls.length > 0);
+  assert.notEqual(fresh.events.at(-1).result.segments[0].translation, "옛 번역");
+  assert.notEqual(JSON.parse(env.TRANSLATIONS.store.get("t2:claude-opus-5-5:longvideo01:ko")).segments[0].translation, "옛 번역", "saved copy replaced");
+});
+
+test("movie-style cues: lines of one sentence are joined, bad cues are re-asked, filler dropped", async () => {
+  const segs = [
+    { start: 0, duration: 2.5, text: "so what I was" },
+    { start: 2, duration: 2, text: "trying to say is" },
+    { start: 4, duration: 2, text: "this works" },
+    { start: 6, duration: 0.4, text: "um" },
+    { start: 7, duration: 2, text: "right?" },
+  ];
+  const replies = [
+    // 0-2 joined; 3 filler; the cue for 4 overlaps 2 and is rejected.
+    [{ from: 0, to: 2, text: "제 말은\n이게 된다는 거예요." }, { from: 3, to: 3, text: "" }, { from: 2, to: 4, text: "x" }],
+    [{ from: 4, to: 4, text: "그렇죠?" }],
+  ];
+  const asked = [];
+  const client = { beta: { messages: { create: async (req) => {
+    asked.push(JSON.parse(req.messages[0].content));
+    return { stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ cues: replies.shift() }) }] };
+  } } } };
+  const out = await translateWithClaude(client, segs, "ko", "en");
+  assert.deepEqual(asked[1].translate.map((l) => l.id), [4], "only the uncovered line is asked again");
+  assert.deepEqual(out.map((s) => [s.start, s.duration, s.translation]), [[0, 6, "제 말은\n이게 된다는 거예요."], [7, 2, "그렇죠?"]]);
+  assert.equal(out[0].text, "so what I was trying to say is this works");
+});
+
+test("buildCues: no overlaps, short cues stay up about a second when there is room", () => {
+  const segs = [{ start: 0, duration: 3, text: "a" }, { start: 2, duration: 0.4, text: "b" }, { start: 5, duration: 1, text: "c" }];
+  const out = buildCues(segs, [{ from: 0, to: 0, text: "가" }, { from: 1, to: 1, text: "나" }, { from: 2, to: 2, text: "다" }]);
+  assert.deepEqual(out.map((s) => [s.start, s.duration]), [[0, 2], [2, 1], [5, 1]]);
 });
 
 test("same language is shown as is, without Claude", async () => {
