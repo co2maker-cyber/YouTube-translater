@@ -28,7 +28,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (claudeMode === "badkey") return Response.json({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }, { status: 401 });
     // First call answers every id but one, to exercise the "ask again" path.
     const items = payload.translate.filter((t, k) => !(claudeCalls.length === 1 && k === 0));
-    const text = JSON.stringify({ cues: items.map((t) => ({ from: t.id, to: t.id, text: `자연스러운 ${t.text}` })) });
+    const text = JSON.stringify({ cues: items.map((t) => ({ from: t.id, to: t.id, text: `자연스러운 ${t.text}`, ...(payload.fix_source ? { source: `${t.text.replace("elephants", "the elephants")}` } : {}) })) });
     return Response.json({ id: "msg_1", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text }],
       stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } });
   }
@@ -209,10 +209,14 @@ test("listen: Whisper words become timed lines, translated with Claude using ear
   assert.equal(runs[0].input.initial_prompt, "earlier line");
   assert.equal(data.language, "en");
   assert.equal(data.engine, "claude");
-  assert.deepEqual(data.segments.map((s) => [s.start, s.text]), [[100.5, "so here we are"], [103, "in front of the elephants"]]);
+  // The original words come back as Claude corrected them from context.
+  assert.deepEqual(data.segments.map((s) => [s.start, s.text]), [[100.5, "so here we are"], [103, "in front of the the elephants"]]);
   assert.equal(data.segments[0].translation, "자연스러운 so here we are");
   const payload = JSON.parse(claudeCalls[0].messages[0].content);
   assert.deepEqual(payload.context_before, [{ id: -1, text: "earlier line" }]);
+  assert.equal(payload.fix_source, true, "speech lines: ask for the corrected wording");
+  assert.ok(claudeCalls[0].output_config.format.schema.properties.cues.items.required.includes("source"));
+  assert.equal(runs[0].input.beam_size, 5, "live listening stays quick");
   assert.equal(claudeCalls[0].output_config.effort, "low");
   assert.equal(env.TRANSLATIONS.store.get(`audio:${new Date().toISOString().slice(0, 10)}`), "6");
 });

@@ -94,3 +94,21 @@ test("mono mix: films in 5.1 keep the centre (dialogue) channel", async () => {
   assert.deepEqual(mixWeights(6), [0.2, 0.2, 0.6, 0, 0, 0]); // L R C LFE SL SR
   assert.equal(mixWeights(8)[2], 0.6);
 });
+
+test("audio clean-up: rumble under 100 Hz is cut, speech-range sound kept and brought up", async () => {
+  const { cleanAudio } = await import("../../assets/listen.js");
+  const tone = (hz, amp, sec = 1) => Float32Array.from({ length: RATE * sec }, (_, i) => amp * Math.sin(2 * Math.PI * hz * i / RATE));
+  const rms = (x) => Math.sqrt(x.reduce((n, v) => n + v * v, 0) / x.length);
+  const mixed = tone(40, 0.3).map((v, i) => v + 0.1 * Math.sin(2 * Math.PI * 1000 * i / RATE));
+  const out = cleanAudio(mixed);
+  // Strength of one frequency in a signal (second half, after the filter settles).
+  const amp = (x, hz) => { let c = 0, d = 0; const h = x.length >> 1; for (let i = h; i < x.length; i++) { c += x[i] * Math.cos(2 * Math.PI * hz * i / RATE); d += x[i] * Math.sin(2 * Math.PI * hz * i / RATE); } return 2 * Math.hypot(c, d) / (x.length - h); };
+  const before = amp(mixed, 40) / amp(mixed, 1000), after = amp(out, 40) / amp(out, 1000);
+  assert.ok(Math.abs(before - 3) < 0.05);
+  assert.ok(after < 1.3, `40 Hz : 1000 Hz went from 3 to ${after.toFixed(2)}`);
+  const voice = cleanAudio(tone(1000, 0.1));
+  assert.ok(Math.max(...voice.map(Math.abs)) > 0.85, "quiet voice brought near full scale");
+  assert.ok(Math.max(...out.map(Math.abs)) <= 0.91);
+  const hush = cleanAudio(tone(1000, 0.005));
+  assert.ok(Math.max(...hush.map(Math.abs)) < 0.01, "near-silence is not made loud");
+});

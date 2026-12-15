@@ -40,7 +40,11 @@ How it should read:
 Korean subtitles in particular:
 - Follow Korean film subtitle style: no period at the end of a sentence; commas only when really needed; keep "?" and "!"; use "..." only for a trailing-off or interrupted line.
 - Pick one speech level that fits the speaker and audience (해요체 for most YouTube talk, 반말 between friends, 합니다체 for formal speeches) and keep it for the whole video. Drop pronouns like "너/당신/그것" where Korean leaves them out.
-- Prefer natural spoken endings (거든요, 잖아요, 네요, 죠) over stiff written ones.`;
+- Prefer natural spoken endings (거든요, 잖아요, 네요, 죠) over stiff written ones.
+
+Lines from speech recognition (the request has "fix_source": true):
+- The lines were written down by a speech recognizer and contain mistakes: misheard words, wrong word boundaries, names spelled by sound, numbers written as words that sound alike. Work out what was really said from the context and translate that, not the mistake.
+- Also give each cue a "source": the original-language words of that cue as they were really said, with the recognizer's mistakes fixed and normal punctuation. Fix only what is clearly wrong; do not rewrite, shorten or translate it.`;
 
 const SCHEMA = {
   type: "object",
@@ -59,6 +63,11 @@ const SCHEMA = {
   additionalProperties: false,
 };
 
+// With "fix_source", each cue also carries its corrected original words.
+const SCHEMA_FIX = structuredClone(SCHEMA);
+SCHEMA_FIX.properties.cues.items.properties.source = { type: "string" };
+SCHEMA_FIX.properties.cues.items.required.push("source");
+
 // Longest cue Claude may build, in caption lines.
 export const MAX_CUE_LINES = 4;
 
@@ -75,7 +84,8 @@ export function makeClient(env) {
 // cue ({start, duration, text, translation}), filler-only cues are dropped.
 export async function translateWithClaude(client, segments, target, source, opts = {}, onProgress) {
   // before: earlier lines (e.g. from the previous audio chunk) given as read-only context.
-  const { model = "claude-opus-5-5", effort = "medium", title = null, before = [], maxCueLines = MAX_CUE_LINES } = opts;
+  // fixSource: the lines come from speech recognition; also get their corrected wording back.
+  const { model = "claude-opus-5-5", effort = "medium", title = null, before = [], maxCueLines = MAX_CUE_LINES, fixSource = false } = opts;
   const batches = [];
   for (let i = 0; i < segments.length; i += BATCH) batches.push([i, Math.min(segments.length, i + BATCH)]);
   const cuesOf = new Array(batches.length);
@@ -83,7 +93,7 @@ export async function translateWithClaude(client, segments, target, source, opts
 
   const line = (i) => ({ id: i, text: segments[i].text });
   const range = (from, to) => { const out = []; for (let i = Math.max(0, from); i < Math.min(segments.length, to); i++) out.push(line(i)); return out; };
-  const ask = (lines, a, b) => callClaude(client, model, effort, {
+  const ask = (lines, a, b) => callClaude(client, model, effort, fixSource ? SCHEMA_FIX : SCHEMA, {
     video_title: title || undefined,
     source_language: source ? LANGUAGES[source] || source : "auto-detect",
     target_language: LANGUAGES[target] || target,
@@ -94,6 +104,7 @@ export async function translateWithClaude(client, segments, target, source, opts
     translate: lines,
     context_after: range(b, b + CONTEXT_AFTER),
     max_lines_per_cue: maxCueLines === MAX_CUE_LINES ? undefined : maxCueLines,
+    fix_source: fixSource || undefined,
   });
   // Keeps a cue only if it fits the batch, is short enough and covers lines no other cue has.
   const accept = (cue, a, b, covered, asked) => {
@@ -138,7 +149,7 @@ export async function translateWithClaude(client, segments, target, source, opts
 // Turns cues ({from, to, text} over caption lines) into timed subtitle segments.
 export function buildCues(segments, cues) {
   const out = [];
-  for (const { from, to, text } of cues) {
+  for (const { from, to, text, source } of cues) {
     const translation = String(text || "").replace(/\\n/g, "\n").trim();
     if (!translation) continue; // filler only
     const parts = segments.slice(from, to + 1);
@@ -147,7 +158,8 @@ export function buildCues(segments, cues) {
     while (first < parts.length - 1 && parts[first + 1].start - parts[first].start > 5) first++;
     const start = parts[first].start;
     const end = Math.max(...parts.map((p) => p.start + p.duration));
-    out.push({ start, duration: end - start, text: parts.map((p) => p.text.trim()).join(" "), translation });
+    const heard = parts.map((p) => p.text.trim()).join(" ");
+    out.push({ start, duration: end - start, text: String(source || "").trim() || heard, translation });
   }
   // Movie subtitles never overlap, and stay up long enough to read when there is room.
   for (let i = 0; i < out.length; i++) {
@@ -159,7 +171,7 @@ export function buildCues(segments, cues) {
   return out;
 }
 
-async function callClaude(client, model, effort, payload) {
+async function callClaude(client, model, effort, schema, payload) {
   let message;
   try {
     // Non-streaming on purpose: the Workers free plan allows ~10 ms of CPU per
@@ -169,7 +181,7 @@ async function callClaude(client, model, effort, payload) {
       max_tokens: 16000,
       system: SYSTEM_PROMPT,
       messages: [{ role: "user", content: JSON.stringify(payload) }],
-      output_config: { effort, format: { type: "json_schema", schema: SCHEMA } },
+      output_config: { effort, format: { type: "json_schema", schema } },
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
     });

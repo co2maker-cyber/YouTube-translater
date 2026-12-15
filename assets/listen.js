@@ -42,6 +42,25 @@ export function encodeWav(samples, rate = RATE) {
   return new Uint8Array(buf);
 }
 
+// Before recognition: cut the rumble below ~100 Hz (bass, wind, hum), where no
+// speech is but which can drown it in a film's mix, and bring the level up so the
+// loudest sound is near full scale (quiet recordings are heard better).
+export function cleanAudio(samples, rate = RATE) {
+  const out = new Float32Array(samples.length);
+  const rc = 1 / (2 * Math.PI * 100), dt = 1 / rate, a = rc / (rc + dt);
+  let prevX = 0, prevY = 0, peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const x = samples[i];
+    const y = a * (prevY + x - prevX);
+    out[i] = y; prevX = x; prevY = y;
+    const m = Math.abs(y);
+    if (m > peak) peak = m;
+  }
+  // Don't blow up near-silence (that would only make noise loud).
+  if (peak > 0.02 && peak < 0.9) { const g = 0.9 / peak; for (let i = 0; i < out.length; i++) out[i] *= g; }
+  return out;
+}
+
 export function bytesToBase64(bytes) {
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -62,9 +81,10 @@ export function quietCut(samples, rate = RATE, searchSec = 3) {
   return best;
 }
 
-// Results made from the sound before long stretches of talk were cut into
-// subtitle-sized pieces (v1.17) are made again.
-export const AUDIO_RESULT_VERSION = 2;
+// Results made from the sound by an older version are made again when the
+// button is pressed: 2 = long stretches cut into pieces (v1.17), 3 = misheard
+// words corrected from context, cleaner audio (v1.23).
+export const AUDIO_RESULT_VERSION = 3;
 
 // ------------------------------------------------------------- spoken language
 // Without a language picked by the user, Whisper guesses it for every piece. A film
@@ -99,7 +119,7 @@ export class LanguageVote {
 export const LISTEN_RETRY = { tries: 3, waitMs: 15000, failWaitsMs: [3000, 10000, 25000] };
 // quality "file": a whole file is being done (not live), so the translation may take longer and be more careful.
 export async function listenChunk(relayBase, { v, target, offset, samples, context = [], lang = "", quality = "" }) {
-  const body = JSON.stringify({ v, target, offset, lang, context, quality, audio: bytesToBase64(encodeWav(samples)) });
+  const body = JSON.stringify({ v, target, offset, lang, context, quality, audio: bytesToBase64(encodeWav(cleanAudio(samples))) });
   const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
   for (let attempt = 0, failed = 0; ; attempt++) {
     let r, data = null;
