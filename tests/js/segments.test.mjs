@@ -63,3 +63,10 @@ test("short segments take their words' own times (Whisper's segment edges are lo
     { word: " Ты", start: 10.1, end: 10.3 }, { word: " всегда", start: 10.3, end: 10.8 }, { word: " так", start: 10.8, end: 11.0 }, { word: " говоришь.", start: 11.0, end: 11.7 }] });
   assert.deepEqual(out, [{ start: 10.1, end: 11.7, text: "Ты всегда так говоришь." }]);
 });
+
+test("combining two listens: where they overlap, the one that heard more words wins", async () => {
+  const { fillGaps } = await import("../../worker/segments.js");
+  const main = [{ start: 33.2, end: 35, text: "город приходит" }, { start: 60, end: 62, text: "Верно" }];
+  const extra = [{ start: 33.1, end: 36, text: "Город приходит вечер" }, { start: 36, end: 41.5, text: "за окном уже третий день ноябрь" }, { start: 60.2, end: 61.8, text: "Верно" }];
+  assert.deepEqual(fillGaps(main, extra).map((x) => x.text), ["Город приходит вечер", "за окном уже третий день ноябрь", "Верно"]);
+});
