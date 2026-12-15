@@ -30,7 +30,7 @@ Cues (timing):
 How it should read:
 - Write what a native speaker would actually say in this scene. Match the tone: casual stays casual, a lecture stays clear, jokes stay funny, slang becomes natural slang. Never translate word for word; rephrase freely while keeping the meaning.
 - Subtitles are read in a second or two: keep them tight. Cut filler (um, uh, like, you know, I mean), stutters, false starts and repeated words. Condense wordy phrasing to its core meaning.
-- At most 2 lines per cue. If a cue is longer than about 16 Korean characters (about 40 Latin characters), break it into 2 balanced lines with "\\n" at a natural phrase boundary.
+- At most 2 lines per cue, each at most about 18 Korean characters (about 40 Latin characters). If a cue is longer than one line, break it into 2 balanced lines with "\\n" at a natural phrase boundary.
 - Two different speakers in one cue: put each on its own line starting with "- ".
 - Keep names, brands and code as people would write them in the target language.
 - Sound tags like [Music] or [Applause] become tags in the target language, e.g. [음악], [박수]. Song lyrics read naturally as lyrics.
@@ -46,6 +46,7 @@ Lines from speech recognition (the request has "fix_source": true):
 - The lines were written down by a speech recognizer and contain mistakes: misheard words, wrong word boundaries, names spelled by sound, numbers written as words that sound alike. Work out what was really said from the context and translate that, not the mistake.
 - Songs: every sung line is translated, repeats and choruses included, each time it is sung. Don't shorten, merge away or drop lyric lines the way you would trim filler in talk; only the "cut filler / condense" advice above is for speech.
 - Songs: singing is misheard more than talk. Use the sound of what was written, the rhyme and the neighbouring lines to work out the sung words; a repeated chorus line should come out the same each time. Do not fill in lyrics from memory that the lines don't support.
+- These lines carry "start" and "end" (seconds). They are cut short on purpose, to follow the speech closely. Join neighbouring lines into one cue only when they are one sentence (or one sung line), the pause between them is at most 0.3 s, the whole cue lasts at most 6 s, and its translation fits in 2 lines of about 18 Korean characters. Otherwise keep them as separate cues, each translated so it stands on its own.
 - Also give each cue a "source": the original-language words of that cue as they were really said, with the recognizer's mistakes fixed and normal punctuation. Fix only what is clearly wrong; do not rewrite, shorten or translate it.`;
 
 const SCHEMA = {
@@ -87,15 +88,19 @@ export function makeClient(env) {
 export async function translateWithClaude(client, segments, target, source, opts = {}, onProgress) {
   // before: earlier lines (e.g. from the previous audio chunk) given as read-only context.
   // fixSource: the lines come from speech recognition; also get their corrected wording back.
-  const { model = "claude-opus-5-5", effort = "medium", title = null, before = [], maxCueLines = MAX_CUE_LINES, fixSource = false } = opts;
+  // maxGap / maxSpan (seconds): lines are joined into one cue only this close together and this short overall.
+  const { model = "claude-opus-5-5", effort = "medium", title = null, before = [], maxCueLines = MAX_CUE_LINES, fixSource = false, maxGap = Infinity, maxSpan = Infinity } = opts;
   const batches = [];
   for (let i = 0; i < segments.length; i += BATCH) batches.push([i, Math.min(segments.length, i + BATCH)]);
   const cuesOf = new Array(batches.length);
   let next = 0, done = 0;
 
-  const line = (i) => ({ id: i, text: segments[i].text });
+  const r1 = (n) => Math.round(n * 10) / 10;
+  const line = (i) => (fixSource
+    ? { id: i, text: segments[i].text, start: r1(segments[i].start), end: r1(segments[i].start + segments[i].duration) }
+    : { id: i, text: segments[i].text });
   const range = (from, to) => { const out = []; for (let i = Math.max(0, from); i < Math.min(segments.length, to); i++) out.push(line(i)); return out; };
-  const ask = (lines, a, b) => callClaude(client, model, effort, fixSource ? SCHEMA_FIX : SCHEMA, {
+  const ask = (lines, a, b, limitLines) => callClaude(client, model, effort, fixSource ? SCHEMA_FIX : SCHEMA, {
     video_title: title || undefined,
     source_language: source ? LANGUAGES[source] || source : "auto-detect",
     target_language: LANGUAGES[target] || target,
@@ -105,29 +110,34 @@ export async function translateWithClaude(client, segments, target, source, opts
     ],
     translate: lines,
     context_after: range(b, b + CONTEXT_AFTER),
-    max_lines_per_cue: maxCueLines === MAX_CUE_LINES ? undefined : maxCueLines,
+    max_lines_per_cue: limitLines === MAX_CUE_LINES ? undefined : limitLines,
     fix_source: fixSource || undefined,
   });
   // Keeps a cue only if it fits the batch, is short enough and covers lines no other cue has.
-  const accept = (cue, a, b, covered, asked) => {
+  const accept = (cue, a, b, covered, asked, limitLines) => {
     const { from, to } = cue;
-    if (!Number.isInteger(from) || !Number.isInteger(to) || from < a || to >= b || to < from || to - from >= maxCueLines) return false;
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < a || to >= b || to < from || to - from >= limitLines) return false;
+    if (to > from) {
+      const endOf = (i) => segments[i].start + segments[i].duration;
+      if (endOf(to) - segments[from].start > maxSpan + 0.05) return false;
+      for (let i = from; i < to; i++) if (segments[i + 1].start - endOf(i) > maxGap + 0.05) return false;
+    }
     for (let i = from; i <= to; i++) if (covered.has(i) || !asked.has(i)) return false;
     for (let i = from; i <= to; i++) covered.add(i);
     return true;
   };
   // Translate the lines of [a, b) no cue has yet; if the reply would be cut off, split the range in half.
-  const translateRange = async (a, b, cues, covered) => {
+  const translateRange = async (a, b, cues, covered, limitLines = maxCueLines) => {
     const lines = range(a, b).filter((l) => !covered.has(l.id));
     if (!lines.length) return;
     const asked = new Set(lines.map((l) => l.id));
     try {
-      for (const cue of await ask(lines, a, b)) if (accept(cue, a, b, covered, asked)) cues.push(cue);
+      for (const cue of await ask(lines, a, b, limitLines)) if (accept(cue, a, b, covered, asked, limitLines)) cues.push(cue);
     } catch (e) {
       if (!(e instanceof ClaudeError && e.code === "too_long" && b - a > 4)) throw e;
       const mid = (a + b) >> 1;
-      await translateRange(a, mid, cues, covered);
-      await translateRange(mid, b, cues, covered);
+      await translateRange(a, mid, cues, covered, limitLines);
+      await translateRange(mid, b, cues, covered, limitLines);
     }
   };
 
@@ -136,6 +146,8 @@ export async function translateWithClaude(client, segments, target, source, opts
     const cues = [], covered = new Set();
     await translateRange(a, b, cues, covered);
     if (covered.size < b - a) await translateRange(a, b, cues, covered); // ask once more for any skipped line
+    // Still some left (e.g. joins that broke the limits): one cue per line this time.
+    if (covered.size < b - a && maxCueLines > 1) await translateRange(a, b, cues, covered, 1);
     // Never leave a hole: a line still without a cue keeps its original text.
     for (let i = a; i < b; i++) if (!covered.has(i)) cues.push({ from: i, to: i, text: segments[i].text });
     cuesOf[k] = cues.sort((x, y) => x.from - y.from);

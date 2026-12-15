@@ -68,7 +68,7 @@ export function cleanAudio(samples, rate = RATE) {
 // point where the energy in the voice band (about 300–3000 Hz) rises clearly above
 // what came just before (silence, or the music under it) and stays up.
 // segments: [{ start, duration, … }] in seconds; samples: 16 kHz mono starting at offsetSec.
-export function refineStarts(segments, samples, offsetSec = 0, rate = RATE) {
+export function refineTimes(segments, samples, offsetSec = 0, rate = RATE) {
   const hop = Math.round(rate * 0.01), win = Math.round(rate * 0.02);
   const band = voiceBand(samples, rate);
   const frames = Math.floor((band.length - win) / hop);
@@ -81,7 +81,8 @@ export function refineStarts(segments, samples, offsetSec = 0, rate = RATE) {
   }
   const db = (e) => 10 * Math.log10(e + 1e-10);
   const frameAt = (t) => Math.round((t - offsetSec) * rate / hop);
-  return segments.map((s, k) => {
+  const loud = (f, floor) => db(energy[f]) > floor + 9 && db(energy[f]) > -55;
+  const out = segments.map((s, k) => {
     // Whisper is usually early (seen up to 0.8 s), rarely late: look a little before, more after.
     const from = Math.max(0, frameAt(s.start - 0.3)), to = Math.min(frames - 6, frameAt(s.start + 1.2));
     if (to <= from) return s;
@@ -90,19 +91,34 @@ export function refineStarts(segments, samples, offsetSec = 0, rate = RATE) {
     const sorted = [...pre].sort((a, b) => a - b);
     const floor = db(sorted[Math.floor(sorted.length * 0.5)] ?? 0);
     const prev = segments[k - 1], limit = prev ? prev.start + 0.2 : -Infinity;
+    let start = s.start;
     for (let f = from; f <= to; f++) {
       // Up by 9 dB over that level, and staying there for 50 ms.
       let ok = true;
-      for (let j = 0; j < 5 && ok; j++) ok = db(energy[f + j]) > floor + 9 && db(energy[f + j]) > -55;
+      for (let j = 0; j < 5 && ok; j++) ok = loud(f + j, floor);
       if (!ok) continue;
       const t = offsetSec + (f * hop) / rate;
       if (t <= limit) continue;
-      const end = s.start + s.duration;
-      return t < end - 0.3 ? { ...s, start: Math.round(t * 100) / 100, duration: Math.round((end - t) * 100) / 100 } : s;
+      if (t < s.start + s.duration - 0.3) start = Math.round(t * 100) / 100;
+      break;
     }
-    return s;
+    // End: the last moment the voice is still up (Whisper's end is often late),
+    // plus 0.3 s to finish reading, never into the next subtitle.
+    let end = s.start + s.duration;
+    const next = segments[k + 1];
+    const stop = Math.min(frames - 1, frameAt(Math.min(end + 0.5, next ? next.start - 0.05 : Infinity)));
+    for (let f = stop; f >= frameAt(start + 0.3); f--) {
+      if (!loud(f, floor) || !loud(Math.max(0, f - 2), floor)) continue;
+      const voiceEnd = offsetSec + (f * hop + win) / rate;
+      end = Math.max(start + 0.7, Math.min(voiceEnd + 0.3, next ? next.start : Infinity));
+      break;
+    }
+    return { ...s, start, duration: Math.round((end - start) * 100) / 100 };
   });
+  return out;
 }
+
+export const refineStarts = refineTimes;
 
 // Voice band: a second-order high-pass at 300 Hz and low-pass at 3 kHz.
 function voiceBand(x, rate) {
@@ -144,8 +160,9 @@ export function quietCut(samples, rate = RATE, searchSec = 3) {
 // Results made from the sound by an older version are made again when the
 // button is pressed: 2 = long stretches cut into pieces (v1.17), 3 = misheard
 // words corrected from context, cleaner audio (v1.23), 4 = starts set from the
-// sound itself and the film's audio delay (v1.27), 5 = one short piece per subtitle (v1.28).
-export const AUDIO_RESULT_VERSION = 5;
+// sound itself and the film's audio delay (v1.27), 5 = one short piece per subtitle (v1.28),
+// 6 = ends set from the sound, one sentence per subtitle within Korean length (v1.29).
+export const AUDIO_RESULT_VERSION = 6;
 
 // ------------------------------------------------------------- spoken language
 // Without a language picked by the user, Whisper guesses it for every piece. A film
@@ -478,7 +495,7 @@ export async function transcribeFile(relayBase, file, { v, target, resume = null
       const context = (results[i - 1]?.segments || []).slice(-6).map((s) => s.text);
       try {
         const r = await listenChunk(relayBase, { v, target, offset: chunk.offset, samples: chunk.samples, context, lang: vote.lang, quality: "file", title });
-        r.segments = refineStarts(r.segments, chunk.samples, chunk.offset); // start each subtitle when the voice really starts
+        r.segments = refineTimes(r.segments, chunk.samples, chunk.offset); // start and end each subtitle with the voice
         vote.add(r);
         if (r.notice) notice = r.notice;
         if (r.engine && r.engine !== "none") engine = r.engine;
@@ -581,7 +598,7 @@ export class LiveListener {
     this.queue = this.queue.then(async () => {
       try {
         const r = await listenChunk(this.o.relayBase, { v: this.o.v, target: this.o.target, offset, samples, context: this.context, lang: this.vote.lang, title: this.o.title?.() || "" });
-        r.segments = refineStarts(r.segments, samples, offset);
+        r.segments = refineTimes(r.segments, samples, offset);
         this.vote.add(r);
         this.context = [...this.context, ...r.segments.map((s) => s.text)].slice(-6);
         this.o.onResult?.(r);
