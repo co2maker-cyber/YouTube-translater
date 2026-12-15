@@ -308,3 +308,26 @@ test("listen: the title is a hint for recognition and translation", async () => 
   assert.equal(runs[0].input.initial_prompt, "Прощай Навеки. Город уснул");
   assert.equal(JSON.parse(claudeCalls[0].messages[0].content).video_title, "Прощай Навеки");
 });
+
+test("speech cues: lines are joined only when close together (≤0.3 s apart, ≤6 s in all)", async () => {
+  const segs = [
+    { start: 10.0, duration: 1.8, text: "Сказочный праздник лета" },
+    { start: 12.0, duration: 2.4, text: "был прекрасен и чист," }, // 0.2 s after: may join
+    { start: 15.2, duration: 1.3, text: "как ты, как ты." },        // 0.8 s after: may not
+  ];
+  const asked = [];
+  const replies = [
+    [{ from: 0, to: 1, text: "동화 같던 여름날의 축제는\n아름답고 순수했지", source: "Сказочный праздник лета был прекрасен и чист," },
+     { from: 1, to: 2, text: "bad", source: "bad" }], // line 1 already taken: refused
+    [{ from: 1, to: 2, text: "bad", source: "bad" }], // asked again for line 2: joins across 0.8 s, refused
+    [{ from: 2, to: 2, text: "너처럼, 너처럼", source: "как ты, как ты." }],
+  ];
+  const client = { beta: { messages: { create: async (req) => {
+    asked.push(JSON.parse(req.messages[0].content));
+    return { stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ cues: replies.shift() }) }] };
+  } } } };
+  const out = await translateWithClaude(client, segs, "ko", "ru", { fixSource: true, maxCueLines: 3, maxGap: 0.3, maxSpan: 6 });
+  assert.deepEqual(asked[0].translate[1], { id: 1, text: "был прекрасен и чист,", start: 12, end: 14.4 }, "lines carry their times");
+  assert.equal(asked[2].max_lines_per_cue, 1, "last try: one cue per line");
+  assert.deepEqual(out.map((c) => [c.start, c.translation]), [[10, "동화 같던 여름날의 축제는\n아름답고 순수했지"], [15.2, "너처럼, 너처럼"]]);
+});
