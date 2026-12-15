@@ -3,7 +3,7 @@ import * as listen from "./listen.js";
 import * as burn from "./burn.js";
 import { VERSIONS } from "./version.js";
 import { needsRemux, remuxToSeekable } from "./remux.js";
-import { timeForDisplay } from "./timing.js";
+import { shownText, timeForDisplay } from "./timing.js";
 
 const $ = (id) => document.getElementById(id);
 const CFG = window.APP_CONFIG || {};
@@ -268,7 +268,7 @@ async function startBurn() {
   $("burn-cancel").hidden = false;
   const started = performance.now();
   burning = burn.burnSubtitles(f, {
-    segments: state.segments, mode: $("mode").value, size: +$("size").value, offset: state.offset, sink,
+    segments: state.segments, mode: $("mode").value, size: +$("size").value, offset: state.offset, sink, oneLine: oneLine(),
     cover: (({ style, pos, height }) => (style === "off" ? null : { style, bottom: pos / 100, height: height / 100 }))(readCover()),
     onProgress: (p) => {
       const el = (performance.now() - started) / 1000;
@@ -635,8 +635,8 @@ function tick() {
     // Live listening runs a few seconds behind the video: until a line for the
     // current moment exists, keep showing the line heard last.
     if (idx === -1 && state.live && state.liveLast && performance.now() - state.liveLast.at < 7000) {
-      $("cap-tr").textContent = state.liveLast.seg.translation || "";
-      $("cap-orig").textContent = state.liveLast.seg.text;
+      $("cap-tr").textContent = shownText(state.liveLast.seg.translation, oneLine());
+      $("cap-orig").textContent = shownText(state.liveLast.seg.text, oneLine());
     }
   }
   requestAnimationFrame(tick);
@@ -658,8 +658,8 @@ function setCurrent(idx) {
   if (state.current >= 0) list.children[state.current]?.classList.remove("active");
   state.current = idx;
   const seg = state.segments[idx];
-  $("cap-tr").textContent = seg ? seg.translation || "" : "";
-  $("cap-orig").textContent = seg ? seg.text : "";
+  $("cap-tr").textContent = seg ? shownText(seg.translation, oneLine()) : "";
+  $("cap-orig").textContent = seg ? shownText(seg.text, oneLine()) : "";
   if (idx >= 0) {
     const li = list.children[idx];
     li.classList.add("active");
@@ -780,6 +780,10 @@ function leadSeconds() {
   const v = parseFloat($("lead").value);
   return Number.isFinite(v) ? Math.min(2, Math.max(0, v)) : 0.6;
 }
+// Line layout: side by side (default) or split in two as the translation came.
+const oneLine = () => $("layout").value !== "split";
+$("layout").value = localStorage.getItem("layout") || "one";
+$("layout").addEventListener("change", () => { localStorage.setItem("layout", $("layout").value); state.current = -1; });
 $("lead").value = localStorage.getItem("lead") ?? "0.6";
 $("lead").addEventListener("change", () => { localStorage.setItem("lead", String(leadSeconds())); if (state.result) showResult(state.result); });
 
@@ -908,10 +912,12 @@ document.addEventListener("keydown", (e) => {
 function download(fmt) {
   if (!state.segments.length) return;
   const mode = $("mode").value;
+  const one = oneLine();
   const lineFor = (s) => {
-    if (mode === "orig") return s.text;
-    if (mode === "both" && s.translation) return `${s.translation}\n${s.text}`;
-    return s.translation || s.text;
+    const tr = shownText(s.translation, one), or = shownText(s.text, one);
+    if (mode === "orig") return or;
+    if (mode === "both" && tr) return `${tr}\n${or}`;
+    return tr || or;
   };
   let out = fmt === "vtt" ? "WEBVTT\n\n" : "";
   state.segments.forEach((s, i) => {

@@ -44,3 +44,10 @@ test("subtitles come up 0.6 s before the words, never while the previous words a
   const none = timeForDisplay({ from: "audio", segments: segs }, 0);
   assert.equal(none[1].start, 7.5);
 });
+
+test("one-line layout: a translation split in two is shown side by side", async () => {
+  const { shownText } = await import("../../assets/timing.js");
+  assert.equal(shownText("너처럼 아름답고 맑았지\n너처럼", true), "너처럼 아름답고 맑았지 너처럼");
+  assert.equal(shownText("너처럼 아름답고 맑았지\n너처럼", false), "너처럼 아름답고 맑았지\n너처럼");
+  assert.equal(shownText(undefined, true), "");
+});

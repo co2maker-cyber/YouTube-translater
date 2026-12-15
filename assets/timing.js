@@ -20,3 +20,10 @@ export function timeForDisplay(result, lead) {
   for (let i = 0; i < segs.length - 1; i++) if (segs[i].end > segs[i + 1].start) segs[i].end = segs[i + 1].start;
   return segs;
 }
+
+// Subtitle text as shown: the translation may come split in two lines ("\n");
+// with oneLine the parts are put side by side and only wrap where the screen is too narrow.
+export function shownText(text, oneLine) {
+  const t = String(text || "");
+  return oneLine ? t.replace(/\s*\n\s*/g, " ").trim() : t;
+}
