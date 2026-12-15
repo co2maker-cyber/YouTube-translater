@@ -3,6 +3,7 @@ import * as listen from "./listen.js";
 import * as burn from "./burn.js";
 import { VERSIONS } from "./version.js";
 import { needsRemux, remuxToSeekable } from "./remux.js";
+import { timeForDisplay } from "./timing.js";
 
 const $ = (id) => document.getElementById(id);
 const CFG = window.APP_CONFIG || {};
@@ -510,12 +511,7 @@ async function runBrowser(url, target, useFile, job, fresh = false) {
 
 function showResult(result) {
   state.result = result;
-  state.segments = result.segments.map((s) => ({ ...s, end: s.start + Math.max(s.duration, 0.3) }));
-  // Clip each cue at the next one's start so overlapping auto-captions don't stack.
-  for (let i = 0; i < state.segments.length - 1; i++) {
-    const next = state.segments[i + 1].start;
-    if (state.segments[i].end > next) state.segments[i].end = next;
-  }
+  state.segments = timeForDisplay(result, leadSeconds());
   state.current = -1;
   renderTranscript();
   const names = { claude: "AI (Claude, 자연스러운 번역)", youtube: "YouTube 자동번역", google: "Google 번역", none: "번역 안 함 (같은 언어)" };
@@ -773,6 +769,19 @@ async function transcribeUntilDone(relay, f, opts, job, save, label) {
     if (job === state.job) setBusy(true, `${label} 다시 시작합니다…`);
   }
 }
+
+// ------------------------------------------------------------- display timing
+// Each subtitle comes up `lead` seconds before its words are said, so it can be
+// read in time, but never while the one before is still being said: then it comes
+// up right after. The one before goes away when the next comes up (no stacking).
+// Sound-made subtitles end 0.3 s after the voice (set in listen.js), so the voice
+// itself ends 0.3 s before their end.
+function leadSeconds() {
+  const v = parseFloat($("lead").value);
+  return Number.isFinite(v) ? Math.min(2, Math.max(0, v)) : 0.6;
+}
+$("lead").value = localStorage.getItem("lead") ?? "0.6";
+$("lead").addEventListener("change", () => { localStorage.setItem("lead", String(leadSeconds())); if (state.result) showResult(state.result); });
 
 // ------------------------------------------------------------- display options
 // Subtitles that are part of the video picture can't be erased, but they can be

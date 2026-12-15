@@ -31,3 +31,16 @@ test("drawCover paints the band where the old subtitles are", async () => {
   drawCover(ctx, {}, 1280, 720, null);
   assert.equal(calls.length, 0, "no cover: nothing drawn");
 });
+
+test("subtitles come up 0.6 s before the words, never while the previous words are still said", async () => {
+  const { timeForDisplay } = await import("../../assets/timing.js");
+  const segs = [
+    { start: 2.0, duration: 1.9, text: "a" },  // said 2.0–3.6 (+0.3 linger)
+    { start: 7.5, duration: 1.3, text: "b" },  // long pause before: full 0.6 s lead
+    { start: 9.0, duration: 1.5, text: "c" },  // previous words end 8.5: comes up at 8.5, not 8.4
+  ];
+  const out = timeForDisplay({ from: "audio", segments: segs }, 0.6);
+  assert.deepEqual(out.map((s) => [+s.start.toFixed(2), +s.end.toFixed(2)]), [[1.4, 3.9], [6.9, 8.5], [8.5, 10.5]]);
+  const none = timeForDisplay({ from: "audio", segments: segs }, 0);
+  assert.equal(none[1].start, 7.5);
+});
