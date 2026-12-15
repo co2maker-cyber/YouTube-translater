@@ -197,7 +197,7 @@ async function handleListen(request, env) {
 
   let body;
   try { body = await request.json(); } catch { return json({ error: "요청을 해석하지 못했습니다." }, 400, headers); }
-  const { v = "", target = "", offset = 0, audio = "", context = [], lang = "", quality = "" } = body || {};
+  const { v = "", target = "", offset = 0, audio = "", context = [], lang = "", quality = "", title = "" } = body || {};
   if (v && !ID_RE.test(v)) return json({ error: "올바른 영상 ID가 아닙니다." }, 400, headers);
   if (!LANGUAGES[target]) return json({ error: "지원하지 않는 언어입니다." }, 400, headers);
   if (lang && !LANG_RE.test(lang)) return json({ error: "올바른 언어 코드가 아닙니다." }, 400, headers);
@@ -224,6 +224,8 @@ async function handleListen(request, env) {
   if (kv) await kv.put(dayKey, String(Math.round(usedSec + seconds)), { expirationTtl: 2 * DAY });
 
   const before = (Array.isArray(context) ? context : []).slice(-6).map((t) => String(t).slice(0, 300));
+  const shortTitle = String(title || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  const hint = [shortTitle, before.join(" ")].filter(Boolean).join(". ").slice(-500);
   const recognize = (vad) => env.AI.run(WHISPER_MODEL, {
     audio,
     // The voice filter skips music and silence, which Whisper would otherwise fill
@@ -235,7 +237,8 @@ async function handleListen(request, env) {
     beam_size: quality === "file" ? 8 : 5,
     condition_on_previous_text: false,
     ...(lang ? { language: base(lang) } : {}),
-    ...(before.length ? { initial_prompt: before.join(" ").slice(-500) } : {}),
+    // The title (names, a song's name) and the last lines heard steer the spelling.
+    ...(hint ? { initial_prompt: hint } : {}),
   });
   const keep = (res) => (res?.segments || [])
     .filter(isHeard)
@@ -273,7 +276,7 @@ async function handleListen(request, env) {
     if (env.ANTHROPIC_API_KEY) {
       try {
         segments = await translateWithClaude(makeClient(env), segments, target, language,
-          { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: quality === "file" ? env.CLAUDE_EFFORT || "medium" : env.LISTEN_EFFORT || "low", before, maxCueLines: 2, fixSource: true });
+          { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: quality === "file" ? env.CLAUDE_EFFORT || "medium" : env.LISTEN_EFFORT || "low", before, maxCueLines: 2, fixSource: true, title: shortTitle || null });
         engine = "claude";
       } catch (e) {
         return json({ language, segments, engine: null, error: e.message, code: "translate" }, 200, headers);

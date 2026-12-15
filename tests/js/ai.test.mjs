@@ -217,6 +217,7 @@ test("listen: Whisper words become timed lines, translated with Claude using ear
   assert.equal(payload.fix_source, true, "speech lines: ask for the corrected wording");
   assert.ok(claudeCalls[0].output_config.format.schema.properties.cues.items.required.includes("source"));
   assert.equal(runs[0].input.beam_size, 5, "live listening stays quick");
+  assert.equal(runs[0].input.initial_prompt, "earlier line");
   assert.equal(claudeCalls[0].output_config.effort, "low");
   assert.equal(env.TRANSLATIONS.store.get(`audio:${new Date().toISOString().slice(0, 10)}`), "6");
 });
@@ -297,4 +298,13 @@ test("buildCues: a lone early line doesn't make the cue start long before the wo
   const [cue] = buildCues(segs, [{ from: 0, to: 2, text: "도시에 저녁이 찾아와" }]);
   assert.equal(cue.start, 33.2);
   assert.equal(Math.round((cue.start + cue.duration) * 10) / 10, 41.5);
+});
+
+
+test("listen: the title is a hint for recognition and translation", async () => {
+  claudeCalls = []; claudeMode = "ok";
+  const { env, runs } = aiEnv();
+  await listenCall(env, { target: "ko", offset: 0, audio: wavB64(6), context: ["Город уснул"], title: "Прощай Навеки" });
+  assert.equal(runs[0].input.initial_prompt, "Прощай Навеки. Город уснул");
+  assert.equal(JSON.parse(claudeCalls[0].messages[0].content).video_title, "Прощай Навеки");
 });

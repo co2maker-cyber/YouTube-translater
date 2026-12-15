@@ -44,6 +44,7 @@ Korean subtitles in particular:
 
 Lines from speech recognition (the request has "fix_source": true):
 - The lines were written down by a speech recognizer and contain mistakes: misheard words, wrong word boundaries, names spelled by sound, numbers written as words that sound alike. Work out what was really said from the context and translate that, not the mistake.
+- Songs: singing is misheard more than talk. Use the sound of what was written, the rhyme and the neighbouring lines to work out the sung words; a repeated chorus line should come out the same each time. Do not fill in lyrics from memory that the lines don't support.
 - Also give each cue a "source": the original-language words of that cue as they were really said, with the recognizer's mistakes fixed and normal punctuation. Fix only what is clearly wrong; do not rewrite, shorten or translate it.`;
 
 const SCHEMA = {

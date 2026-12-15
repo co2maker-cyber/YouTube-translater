@@ -112,3 +112,9 @@ test("audio clean-up: rumble under 100 Hz is cut, speech-range sound kept and br
   const hush = cleanAudio(tone(1000, 0.005));
   assert.ok(Math.max(...hush.map(Math.abs)) < 0.01, "near-silence is not made loud");
 });
+
+test("file names become a title hint", async () => {
+  const { titleFromFileName } = await import("../../assets/listen.js");
+  assert.equal(titleFromFileName("白日焰火 Black Coal Thin Ice 2014 GER Bluray 1080p x265.mp4"), "白日焰火 Black Coal Thin Ice 2014 GER");
+  assert.equal(titleFromFileName("안녕 영원히 Прощай Навеки - 서울의 밤_계엄령 버전.mp4"), "안녕 영원히 Прощай Навеки - 서울의 밤 계엄령 버전");
+});

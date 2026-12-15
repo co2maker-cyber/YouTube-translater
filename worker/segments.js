@@ -104,7 +104,8 @@ export function wordsIn(segments) {
 // and over (high compression ratio) is a known Whisper loop.
 export function isHeard(s) {
   if (!String(s.text || "").trim() || isMadeUp(s.text)) return false;
-  if (s.compression_ratio > 2.4) return false;
+  // A real loop repeats a lot, or repeats and is unsure; a song's chorus repeats too, but clearly sung.
+  if (s.compression_ratio > 3.2 || (s.compression_ratio > 2.4 && s.avg_logprob < -0.8)) return false;
   const noSpeech = s.no_speech_prob ?? 0;
   if (Number.isFinite(s.avg_logprob)) return !(noSpeech > 0.6 && s.avg_logprob < -1);
   return !(noSpeech > 0.8);

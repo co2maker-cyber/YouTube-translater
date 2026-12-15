@@ -46,7 +46,9 @@ test("silence rule: 'no speech' alone doesn't drop singing; loops are dropped", 
   const { isHeard, fillGaps } = await import("../../worker/segments.js");
   assert.ok(isHeard({ text: "Прощай навеки", no_speech_prob: 0.9, avg_logprob: -0.4 }), "sung clearly");
   assert.ok(!isHeard({ text: "Спасибо", no_speech_prob: 0.9, avg_logprob: -1.4 }), "silence, unsure");
-  assert.ok(!isHeard({ text: "да да да да да да да да да да", no_speech_prob: 0.1, avg_logprob: -0.3, compression_ratio: 3.1 }), "loop");
+  assert.ok(!isHeard({ text: "да да да да да да да да да да да да да да", no_speech_prob: 0.1, avg_logprob: -0.3, compression_ratio: 3.6 }), "loop");
+  assert.ok(!isHeard({ text: "да да да да да да", no_speech_prob: 0.1, avg_logprob: -1.2, compression_ratio: 2.6 }), "repeats and unsure");
+  assert.ok(isHeard({ text: "снова и снова я грущу о них снова и снова", no_speech_prob: 0.3, avg_logprob: -0.3, compression_ratio: 2.7 }), "a chorus, clearly sung");
   assert.ok(isHeard({ text: "Привет", no_speech_prob: 0.7 }), "no confidence given: kept up to 0.8");
   assert.ok(!isHeard({ text: "Привет", no_speech_prob: 0.85 }));
 
