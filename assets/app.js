@@ -197,7 +197,9 @@ async function startLive() {
   if (state.player.getPlayerState?.() !== 1) state.player.playVideo();
 }
 
-async function startMediaFile() {
+// opts.fresh: made again from scratch (🔄 새로 번역), ignoring what was saved.
+async function startMediaFile(opts) {
+  const fresh = opts?.fresh === true;
   hideError();
   const f = $("media").files[0];
   if (!f) return showError("오디오나 영상 파일을 선택하세요.");
@@ -215,8 +217,9 @@ async function startMediaFile() {
     loadVideo(videoId);
     setBusy(true, "파일의 소리를 읽는 중…");
     const key = listenKey(videoId, target);
-    const before = readCache(key);
-    const save = (r) => { writeCache(key, r); if (job === state.job) showResult(r); };
+    const before = fresh ? null : readCache(key);
+    if (fresh) localStorage.removeItem(key);
+    const save = (r) => { r.media_name = f.name; writeCache(key, r); if (job === state.job) showResult(r); };
     const result = await transcribeUntilDone(relay, f, { v: videoId, target, source: sourceChoice(), resume: before?.from === "audio" && before.complete === false && sameSource(before) ? before : null },
       job, save, "소리를 알아듣고 번역하는 중…");
     if (result.complete) notify("자막을 다 만들었습니다", `${f.name} · 자막 ${result.segments.length}줄`);
@@ -369,7 +372,14 @@ function koName(code) {
 
 $("form").addEventListener("submit", (e) => { e.preventDefault(); start(); });
 $("upload").addEventListener("click", () => start(true));
-$("retranslate").addEventListener("click", () => start(false, true));
+// 🔄 새로 번역: make what's on screen again from scratch, the same way it was made.
+$("retranslate").addEventListener("click", () => {
+  if (state.localFile) return startVideoFile({ fresh: true });                       // 🎞 video file
+  const r = state.result;
+  if (r?.from === "audio" && r.media_name && $("media").files[0]) return startMediaFile({ fresh: true }); // 파일로 번역 (sound)
+  if (r?.from === "subfile" && $("file").files[0]) return start(true, true);          // subtitle file
+  return start(false, true);                                                          // YouTube link
+});
 $("upload-media").addEventListener("click", startMediaFile);
 $("burn").addEventListener("click", startBurn);
 $("video-go").addEventListener("click", startVideoFile);
@@ -495,7 +505,7 @@ async function runBrowser(url, target, useFile, job, fresh = false) {
   const segments = engine.parseSubtitles(await f.text());
   setBusy(true, `Google로 ${segments.length}줄 번역 중…`, 0.1);
   const source = await engine.translateWithGoogle(segments, target, (d, t) => setBusy(true, `번역 중… (${d}/${t})`, 0.1 + 0.9 * d / t));
-  return { video_id: videoId, source_lang: source, target_lang: target, engine: "google", segments };
+  return { video_id: videoId, source_lang: source, target_lang: target, engine: "google", segments, from: "subfile" };
 }
 
 function showResult(result) {
@@ -583,7 +593,8 @@ function loadLocalVideo(file) {
 const fileKey = (f, target) => `ytt:file2:${f.name}:${f.size}:${f.lastModified}.${target}`;
 const fileBase = (f) => f.name.replace(/\.[^.]+$/, "");
 
-async function startVideoFile() {
+async function startVideoFile(opts) {
+  const fresh = opts?.fresh === true;
   hideError();
   const f = $("video-file").files[0];
   if (!f) return showError("자막을 만들 영상 파일을 고르세요.");
@@ -596,7 +607,8 @@ async function startVideoFile() {
   loadLocalVideo(f);
   history.replaceState(null, "", location.pathname);
   const key = fileKey(f, target);
-  const saved = readCache(key);
+  if (fresh) localStorage.removeItem(key);
+  const saved = fresh ? null : readCache(key);
   // Made before with the same spoken-language choice: finished → show it; stopped
   // halfway (server error, daily limit) → go on from there. Otherwise start over.
   const cached = sameSource(saved) ? saved : null;
