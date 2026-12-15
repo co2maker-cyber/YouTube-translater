@@ -123,7 +123,7 @@ export function parseSrv3Words(xml) {
 // Cuts words into lines at pauses: a gap between words much longer than usual
 // for this video (singing is slower than talk, so "usual" is measured), and in
 // any case before a line runs past MAX_LINE_SEC or MAX_LINE_WORDS.
-const MAX_LINE_SEC = 6, MAX_LINE_WORDS = 14;
+const MAX_LINE_SEC = 4, MAX_LINE_WORDS = 9;
 export function regroupWords(words) {
   if (words.length < 5) return [];
   const gaps = words.slice(1).map((w, i) => w.start - words[i].start).filter((g) => g > 0).sort((a, b) => a - b);
@@ -147,7 +147,17 @@ export function regroupWords(words) {
     cur = [];
   };
   words.forEach((w, i) => {
-    if (cur.length && (w.start - words[i - 1].start > pause || w.start - cur[0].start > MAX_LINE_SEC || cur.length >= MAX_LINE_WORDS)) flush(i - 1);
+    if (cur.length && w.start - words[i - 1].start > pause) flush(i - 1);
+    else if (cur.length && (w.start - cur[0].start > MAX_LINE_SEC || cur.length >= MAX_LINE_WORDS)) {
+      // Too long: cut at the longest gap between words in the line so far (a breath, the end of a phrase).
+      const firstIndex = i - cur.length;
+      let at = cur.length - 1, best = -1;
+      for (let j = 1; j < cur.length; j++) { const g = cur[j].start - cur[j - 1].start; if (g > best) { best = g; at = j; } }
+      const rest = cur.slice(at);
+      cur = cur.slice(0, at);
+      flush(firstIndex + at - 1);
+      cur = rest.map((x, k) => (k ? x : { ...x, text: x.text.trimStart() }));
+    }
     cur.push(cur.length ? w : { ...w, text: w.text.trimStart() });
   });
   flush(words.length - 1);

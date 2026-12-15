@@ -77,7 +77,7 @@ export default {
 async function captionsFor(env, v, lang, tlang) {
   const kv = env.TRANSLATIONS;
   // cap2: auto-generated captions re-cut at pauses (v1.22).
-  const key = `cap2:${v}:${lang}:${tlang}`;
+  const key = `cap3:${v}:${lang}:${tlang}`;
   const kept = kv && (await kv.get(key, "json").catch(() => null));
   if (kept) return kept;
   const body = await withRetry(() => getCaptions(v, lang, tlang));
@@ -102,9 +102,9 @@ async function handleTranslate(request, env, ctx, url) {
   const model = env.CLAUDE_MODEL || "claude-opus-5-5";
   const effort = env.CLAUDE_EFFORT || "medium";
   const kv = env.TRANSLATIONS;
-  // t4: movie-style cues on captions re-cut at pauses (v1.22).
+  // t5: shorter cues (about 4 s at most) on captions re-cut at pauses (v1.28).
   // Translations kept under older keys are no longer used.
-  const cacheKey = `t4:${model}:${v}:${target}`;
+  const cacheKey = `t5:${model}:${v}:${target}`;
   const fresh = url.searchParams.get("fresh") === "1"; // translate again, replacing the saved one
   const cached = !fresh && kv && (await kv.get(cacheKey, "json"));
   if (cached) return ndjson([{ type: "result", result: cached }], headers);
@@ -276,7 +276,7 @@ async function handleListen(request, env) {
     if (env.ANTHROPIC_API_KEY) {
       try {
         segments = await translateWithClaude(makeClient(env), segments, target, language,
-          { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: quality === "file" ? env.CLAUDE_EFFORT || "medium" : env.LISTEN_EFFORT || "low", before, maxCueLines: 2, fixSource: true, title: shortTitle || null });
+          { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: quality === "file" ? env.CLAUDE_EFFORT || "medium" : env.LISTEN_EFFORT || "low", before, maxCueLines: 1, fixSource: true, title: shortTitle || null });
         engine = "claude";
       } catch (e) {
         return json({ language, segments, engine: null, error: e.message, code: "translate" }, 200, headers);

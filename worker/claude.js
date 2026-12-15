@@ -21,7 +21,7 @@ You get numbered caption lines from one video. Every id in "translate" must end 
 Cues (timing):
 - Auto-generated captions cut sentences in random places. Read "context_before", "translate" and "context_after" together to understand each full sentence first.
 - Make each cue one natural unit of speech, like a movie subtitle: a short sentence or a clear phrase. Join consecutive caption lines into one cue with "from" and "to" (inclusive ids) when they are pieces of the same short sentence. Use from = to for a line that stands on its own.
-- A cue covers at most 4 caption lines (or "max_lines_per_cue" when the request gives it) and about 6 seconds of speech. Split a long sentence into several cues at natural pause points instead of making one huge cue.
+- A cue covers at most 4 caption lines (or "max_lines_per_cue" when the request gives it) and at most about 4 seconds of speech: a longer cue shows words long before they are said or sung. Split a long sentence into several cues at natural pause points instead of making one huge cue.
 - Cues must be in order, cover every id in "translate" exactly once, never overlap, and never include ids from "context_before" or "context_after" (those are for understanding only).
 - Each cue's text must say what is said during its own lines, no more and no less, so it is on screen exactly while those words are heard. Do not move words or meaning into a neighbouring cue.
 - Every cue must read as a complete, natural phrase on its own. Never end a cue on a dangling word that only makes sense with the next cue (e.g. "촛불을 켜면 내 앞엔" / "너의 사진이"). If the target language's word order can't be split where the lines split, join those lines into one cue instead, or rephrase each part so it stands on its own.

@@ -7,8 +7,10 @@
 // enough, and in any case before it passes MAX_SEC or MAX_CHARS. Without word
 // timings, it is cut at sentence ends and the time is shared by length.
 
-export const MAX_SEC = 6;
-export const MAX_CHARS = 84; // Latin letters; CJK characters count double
+// One subtitle stays short enough to match what is being said or sung right then:
+// a long one shows words long before they're heard (a song's next line, especially).
+export const MAX_SEC = 4;
+export const MAX_CHARS = 48; // Latin letters; CJK characters count double
 
 const SENTENCE_END = /[.!?…。！？]["'»”)]*$/;
 const PAUSE = /[,;:，、；：]["'»”)]*$/;
@@ -33,14 +35,28 @@ function byWords(words) {
   const out = [];
   let cur = [];
   const cut = () => { if (cur.length) out.push({ start: cur[0].start, end: cur[cur.length - 1].end, text: join(cur) }); cur = []; };
+  // Too long with the next word: cut at the best place so far, a comma or sentence
+  // end, else the longest gap between words, else just before that word.
+  const cutBest = () => {
+    let at = -1;
+    for (let j = cur.length - 2; j >= 0 && at < 0; j--) if (SENTENCE_END.test(cur[j].word.trim()) || PAUSE.test(cur[j].word.trim())) at = j;
+    if (at < 0) {
+      let best = 0.15;
+      for (let j = 0; j < cur.length - 1; j++) { const g = cur[j + 1].start - cur[j].end; if (g > best) { best = g; at = j; } }
+    }
+    if (at < 0) return cut();
+    const rest = cur.slice(at + 1);
+    cur = cur.slice(0, at + 1);
+    cut();
+    cur = rest;
+  };
   for (let i = 0; i < words.length; i++) {
     const w = words[i], next = words[i + 1];
-    // Would this word make the piece too long? Then end the piece before it.
-    if (cur.length && (w.end - cur[0].start > MAX_SEC || width(join([...cur, w])) > MAX_CHARS)) cut();
+    while (cur.length && (w.end - cur[0].start > MAX_SEC || width(join([...cur, w])) > MAX_CHARS)) cutBest();
     cur.push(w);
     const d = w.end - cur[0].start, t = w.word.trim();
     const gap = next ? next.start - w.end : 0;
-    if ((SENTENCE_END.test(t) && d >= 1) || (PAUSE.test(t) && d >= 3) || gap >= 0.8) cut();
+    if ((SENTENCE_END.test(t) && d >= 0.8) || (PAUSE.test(t) && d >= 1.5) || gap >= 0.5) cut();
   }
   cut();
   return out;

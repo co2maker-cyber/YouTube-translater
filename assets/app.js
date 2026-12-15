@@ -28,7 +28,7 @@ async function init() {
   $("source").addEventListener("change", () => localStorage.setItem("source", $("source").value));
 
   // Translations saved before the movie-style subtitles (old key names) are thrown away.
-  Object.keys(localStorage).filter((k) => /^ytt:(ai|ai2|ai3|listen|file):/.test(k)).forEach((k) => localStorage.removeItem(k));
+  Object.keys(localStorage).filter((k) => /^ytt:(ai|ai2|ai3|ai4|listen|file):/.test(k)).forEach((k) => localStorage.removeItem(k));
   renderLibrary();
   renderVersions();
 
@@ -432,7 +432,7 @@ async function runBrowser(url, target, useFile, job, fresh = false) {
     // 1) AI translation saved in this browser, 2) natural AI translation (Claude) through
     // the Cloudflare Worker, and only if that isn't available: 3) machine translation
     // saved by the Actions queue, 4) live machine translation, 5) the Actions queue.
-    const aiKey = `ytt:ai4:${videoId}.${target}`;
+    const aiKey = `ytt:ai5:${videoId}.${target}`;
     if (fresh) { localStorage.removeItem(aiKey); localStorage.removeItem(listenKey(videoId, target)); }
     const cachedAI = readCache(aiKey);
     if (cachedAI) { loadVideo(videoId); return cachedAI; }
