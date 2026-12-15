@@ -111,13 +111,24 @@ export function isHeard(s) {
   return !(noSpeech > 0.8);
 }
 
-// Fills the gaps of one recognition (with the voice filter) with what a second
-// one (without it) heard there. Pieces are { start, end, text }.
+// Combines two recognitions of the same piece: one with the voice filter (main),
+// one without (extra). Where they overlap, the one that heard more words wins
+// (the filter often catches only part of a sung line); where only one heard
+// anything, that one is kept. Pieces are { start, end, text }.
 export function fillGaps(main, extra) {
-  const overlap = (a, b) => Math.max(0, Math.min(a.end, b.end) - Math.max(a.start, b.start));
-  const added = extra.filter((x) => {
-    const len = Math.max(0.01, x.end - x.start);
-    return main.every((m) => overlap(m, x) < 0.3 * len);
-  });
-  return [...main, ...added].sort((a, b) => a.start - b.start);
+  const all = [...main.map((x) => ({ ...x, k: 0 })), ...extra.map((x) => ({ ...x, k: 1 }))].sort((a, b) => a.start - b.start);
+  // Group pieces whose times overlap (across both lists) into clusters.
+  const clusters = [];
+  for (const x of all) {
+    const c = clusters[clusters.length - 1];
+    if (c && x.start < c.end - 0.15) { c.items.push(x); c.end = Math.max(c.end, x.end); }
+    else clusters.push({ end: x.end, items: [x] });
+  }
+  const out = [];
+  for (const { items } of clusters) {
+    const a = items.filter((x) => x.k === 0), b = items.filter((x) => x.k === 1);
+    const pick = !a.length ? b : !b.length ? a : wordsIn(b) > wordsIn(a) * 1.2 ? b : a;
+    out.push(...pick.map(({ k, ...x }) => x));
+  }
+  return out;
 }
