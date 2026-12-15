@@ -269,6 +269,7 @@ async function startBurn() {
   const started = performance.now();
   burning = burn.burnSubtitles(f, {
     segments: state.segments, mode: $("mode").value, size: +$("size").value, offset: state.offset, sink, oneLine: oneLine(),
+    capPos: readCapPos() == null ? null : readCapPos() / 100,
     cover: (({ style, pos, height }) => (style === "off" ? null : { style, bottom: pos / 100, height: height / 100 }))(readCover()),
     onProgress: (p) => {
       const el = (performance.now() - started) / 1000;
@@ -787,6 +788,45 @@ $("layout").addEventListener("change", () => { localStorage.setItem("layout", $(
 $("lead").value = localStorage.getItem("lead") ?? "0.6";
 $("lead").addEventListener("change", () => { localStorage.setItem("lead", String(leadSeconds())); if (state.result) showResult(state.result); });
 
+// ------------------------------------------------------------- subtitle height
+// Up and down only: the subtitle's bottom edge, in % of the picture's height from
+// the bottom. null = the usual place (or the middle of the cover band).
+function readCapPos() {
+  const v = parseFloat(localStorage.getItem("capPos"));
+  return Number.isFinite(v) ? Math.min(85, Math.max(0, v)) : null;
+}
+function setCapPos(v) {
+  const st = $("stage");
+  if (v == null) {
+    localStorage.removeItem("capPos");
+    st.classList.remove("custom-pos");
+    st.style.removeProperty("--cap-pos");
+    $("cap-pos").value = 9;
+    return;
+  }
+  v = Math.round(Math.min(85, Math.max(0, v)) * 10) / 10;
+  localStorage.setItem("capPos", String(v));
+  st.classList.add("custom-pos");
+  st.style.setProperty("--cap-pos", `${v}%`);
+  $("cap-pos").value = v;
+}
+$("cap-pos").addEventListener("input", () => setCapPos(+$("cap-pos").value));
+$("cap-pos-reset").addEventListener("click", () => setCapPos(null));
+// Drag the subtitle itself up or down on the video (also in fullscreen).
+$("overlay").addEventListener("pointerdown", (e) => {
+  if (!e.target.classList.contains("cap")) return;
+  e.preventDefault();
+  const st = $("stage"), cap = $("overlay");
+  const rect = st.getBoundingClientRect();
+  // Keep the point grabbed at the same place within the subtitle.
+  const grab = cap.getBoundingClientRect().bottom - e.clientY;
+  st.classList.add("dragging-cap");
+  const move = (ev) => setCapPos(((rect.bottom - (ev.clientY + grab)) / rect.height) * 100);
+  const up = () => { st.classList.remove("dragging-cap"); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+});
+
 // ------------------------------------------------------------- display options
 // Subtitles that are part of the video picture can't be erased, but they can be
 // hidden under a blurred or black band, with the translation shown on top.
@@ -975,6 +1015,7 @@ function hideError() { $("error").hidden = true; }
 
 setMode(localStorage.getItem("mode") || "both");
 setCover();
+setCapPos(readCapPos());
 setSize(+(localStorage.getItem("size") || 24));
 
 // For debugging in the console / tests.

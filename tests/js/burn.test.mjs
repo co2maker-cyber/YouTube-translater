@@ -51,3 +51,15 @@ test("one-line layout: a translation split in two is shown side by side", async 
   assert.equal(shownText("너처럼 아름답고 맑았지\n너처럼", false), "너처럼 아름답고 맑았지\n너처럼");
   assert.equal(shownText(undefined, true), "");
 });
+
+test("burned subtitles go at the chosen height (bottom edge, from the bottom)", async () => {
+  const { drawSubtitle } = await import("../../assets/burn.js");
+  const ys = [];
+  const ctx = new Proxy({ measureText: (s) => ({ width: s.length * 10 }), fillText: (t, x, y) => ys.push(y) }, { get: (o, k) => (k in o ? o[k] : () => {}), set: () => true });
+  drawSubtitle(ctx, { text: "", translation: "가나다" }, 1280, 720, { mode: "tr", size: 24 });
+  const usual = ys.pop();
+  drawSubtitle(ctx, { text: "", translation: "가나다" }, 1280, 720, { mode: "tr", size: 24, capPos: 0.5 });
+  const half = ys.pop();
+  assert.ok(usual > 600, `usual place near the bottom (${usual})`);
+  assert.ok(half < 360 && half > 300, `half way up (${half})`);
+});
