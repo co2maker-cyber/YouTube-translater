@@ -118,3 +118,26 @@ test("file names become a title hint", async () => {
   assert.equal(titleFromFileName("白日焰火 Black Coal Thin Ice 2014 GER Bluray 1080p x265.mp4"), "白日焰火 Black Coal Thin Ice 2014 GER");
   assert.equal(titleFromFileName("안녕 영원히 Прощай Навеки - 서울의 밤_계엄령 버전.mp4"), "안녕 영원히 Прощай Навеки - 서울의 밤 계엄령 버전");
 });
+
+test("subtitle starts are moved to where the voice really begins (also under music)", async () => {
+  const { refineStarts } = await import("../../assets/listen.js");
+  const sec = 6, x = new Float32Array(RATE * sec);
+  // quiet music (110 Hz + 165 Hz) all along; a "voice" (harmonics of 180 Hz, 300–2500 Hz) from 2.00 to 3.50 s
+  for (let i = 0; i < x.length; i++) {
+    const t = i / RATE;
+    x[i] = 0.05 * Math.sin(2 * Math.PI * 110 * t) + 0.05 * Math.sin(2 * Math.PI * 165 * t);
+    if (t >= 2 && t < 3.5) for (const h of [2, 3, 5, 8, 12]) x[i] += 0.06 * Math.sin(2 * Math.PI * 180 * h * t);
+  }
+  const [s] = refineStarts([{ start: 11.6, duration: 2.2, text: "a" }], x, 10); // Whisper said 0.4 s early
+  assert.ok(Math.abs(s.start - 12.0) <= 0.05, `start ${s.start}`);
+  assert.ok(Math.abs(s.start + s.duration - 13.8) < 0.02, "the end stays where it was");
+  const [n] = refineStarts([{ start: 14.5, duration: 1, text: "b" }], x, 10); // nothing starts near here
+  assert.equal(n.start, 14.5);
+});
+
+test("film audio delay from the MP4 edit list", async () => {
+  const { editShift } = await import("../../assets/listen.js");
+  assert.equal(editShift({ edts: { elst: { entries: [{ segment_duration: 1436, media_time: -1 }, { segment_duration: 100064, media_time: 0 }] } } }, 16000, 1000), 1.436);
+  assert.equal(editShift({ edts: { elst: { entries: [{ segment_duration: 5000, media_time: 1024 }] } } }, 48000, 1000), -1024 / 48000);
+  assert.equal(editShift({}, 48000, 1000), 0);
+});

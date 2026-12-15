@@ -61,6 +61,66 @@ export function cleanAudio(samples, rate = RATE) {
   return out;
 }
 
+// ------------------------------------------------------------- precise starts
+// Whisper's word times tend to start a few tenths of a second before the voice.
+// The sound itself is still here, so each subtitle's start is moved to the moment
+// the voice really begins: within a short window around Whisper's time, the first
+// point where the energy in the voice band (about 300–3000 Hz) rises clearly above
+// what came just before (silence, or the music under it) and stays up.
+// segments: [{ start, duration, … }] in seconds; samples: 16 kHz mono starting at offsetSec.
+export function refineStarts(segments, samples, offsetSec = 0, rate = RATE) {
+  const hop = Math.round(rate * 0.01), win = Math.round(rate * 0.02);
+  const band = voiceBand(samples, rate);
+  const frames = Math.floor((band.length - win) / hop);
+  if (frames <= 0) return segments;
+  const energy = new Float32Array(frames);
+  for (let f = 0; f < frames; f++) {
+    let e = 0;
+    for (let i = f * hop, end = i + win; i < end; i++) e += band[i] * band[i];
+    energy[f] = e / win;
+  }
+  const db = (e) => 10 * Math.log10(e + 1e-10);
+  const frameAt = (t) => Math.round((t - offsetSec) * rate / hop);
+  return segments.map((s, k) => {
+    // Whisper is usually early (seen up to 0.8 s), rarely late: look a little before, more after.
+    const from = Math.max(0, frameAt(s.start - 0.3)), to = Math.min(frames - 6, frameAt(s.start + 1.2));
+    if (to <= from) return s;
+    // Level before the voice: the quietest stretch in the half second before the window.
+    const pre = energy.slice(Math.max(0, from - 50), Math.max(1, from));
+    const sorted = [...pre].sort((a, b) => a - b);
+    const floor = db(sorted[Math.floor(sorted.length * 0.5)] ?? 0);
+    const prev = segments[k - 1], limit = prev ? prev.start + 0.2 : -Infinity;
+    for (let f = from; f <= to; f++) {
+      // Up by 9 dB over that level, and staying there for 50 ms.
+      let ok = true;
+      for (let j = 0; j < 5 && ok; j++) ok = db(energy[f + j]) > floor + 9 && db(energy[f + j]) > -55;
+      if (!ok) continue;
+      const t = offsetSec + (f * hop) / rate;
+      if (t <= limit) continue;
+      const end = s.start + s.duration;
+      return t < end - 0.3 ? { ...s, start: Math.round(t * 100) / 100, duration: Math.round((end - t) * 100) / 100 } : s;
+    }
+    return s;
+  });
+}
+
+// Voice band: a second-order high-pass at 300 Hz and low-pass at 3 kHz.
+function voiceBand(x, rate) {
+  const biquad = (input, type, f0) => {
+    const w = 2 * Math.PI * f0 / rate, c = Math.cos(w), al = Math.sin(w) / (2 * Math.SQRT1_2);
+    const b0 = type === "hp" ? (1 + c) / 2 : (1 - c) / 2, b1 = type === "hp" ? -(1 + c) : 1 - c, b2 = b0;
+    const a0 = 1 + al, a1 = -2 * c, a2 = 1 - al;
+    const out = new Float32Array(input.length);
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (let i = 0; i < input.length; i++) {
+      const y = (b0 * input[i] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+      x2 = x1; x1 = input[i]; y2 = y1; y1 = y; out[i] = y;
+    }
+    return out;
+  };
+  return biquad(biquad(x, "hp", 300), "lp", 3000);
+}
+
 export function bytesToBase64(bytes) {
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -83,8 +143,9 @@ export function quietCut(samples, rate = RATE, searchSec = 3) {
 
 // Results made from the sound by an older version are made again when the
 // button is pressed: 2 = long stretches cut into pieces (v1.17), 3 = misheard
-// words corrected from context, cleaner audio (v1.23).
-export const AUDIO_RESULT_VERSION = 3;
+// words corrected from context, cleaner audio (v1.23), 4 = starts set from the
+// sound itself and the film's audio delay (v1.27).
+export const AUDIO_RESULT_VERSION = 4;
 
 // ------------------------------------------------------------- spoken language
 // Without a language picked by the user, Whisper guesses it for every piece. A film
@@ -280,7 +341,7 @@ export async function openMp4Audio(file) {
     let ok = false;
     try { ok = (await AudioDecoder.isConfigSupported(config)).supported; } catch { ok = false; }
     const samples = trak.samples || [];
-    if (ok && samples.length) return { config, samples, duration: t.duration / t.timescale };
+    if (ok && samples.length) return { config, samples, duration: t.duration / t.timescale, shift: editShift(trak, t.timescale, mp4.moov?.mvhd?.timescale || 1000) };
   }
   return null;
 }
@@ -296,7 +357,21 @@ export function mixWeights(channels) {
 
 // Decodes the MP4 audio track a window of the file at a time and yields 16 kHz
 // mono chunks of about a minute. Reading pauses while chunks wait to be sent.
-async function* mp4AudioChunks(file, { config, samples }) {
+// Where the track's time 0 sits on the film's timeline, from its edit list:
+// players start the sound after any empty edit (a delay) and from the first
+// edit's media time (skipping e.g. encoder priming). Without this the subtitles
+// of some films would all be off by that much.
+export function editShift(trak, trackScale, movieScale) {
+  const entries = trak?.edts?.elst?.entries || [];
+  let delay = 0;
+  for (const e of entries) {
+    if (e.media_time === -1) { delay += e.segment_duration / movieScale; continue; }
+    return delay - e.media_time / trackScale;
+  }
+  return delay;
+}
+
+async function* mp4AudioChunks(file, { config, samples, shift = 0 }) {
   const ready = [], toMono = [];
   let resampler = null, chunker = null, error = null, wake = null;
   const decoder = new AudioDecoder({
@@ -310,7 +385,7 @@ async function* mp4AudioChunks(file, { config, samples }) {
           data.copyTo(tmp, { planeIndex: c, format: "f32-planar" });
           for (let i = 0; i < n; i++) mono[i] += tmp[i] * weights[c];
         }
-        if (!resampler) { resampler = new Resampler(data.sampleRate); chunker = new Chunker(60, Math.max(0, data.timestamp / 1e6)); }
+        if (!resampler) { resampler = new Resampler(data.sampleRate); chunker = new Chunker(60, Math.max(0, data.timestamp / 1e6 + shift)); }
         ready.push(...chunker.push(resampler.push(mono)));
       } catch (e) { error = e; } finally { data.close(); wake?.(); }
     },
@@ -403,6 +478,7 @@ export async function transcribeFile(relayBase, file, { v, target, resume = null
       const context = (results[i - 1]?.segments || []).slice(-6).map((s) => s.text);
       try {
         const r = await listenChunk(relayBase, { v, target, offset: chunk.offset, samples: chunk.samples, context, lang: vote.lang, quality: "file", title });
+        r.segments = refineStarts(r.segments, chunk.samples, chunk.offset); // start each subtitle when the voice really starts
         vote.add(r);
         if (r.notice) notice = r.notice;
         if (r.engine && r.engine !== "none") engine = r.engine;
@@ -505,6 +581,7 @@ export class LiveListener {
     this.queue = this.queue.then(async () => {
       try {
         const r = await listenChunk(this.o.relayBase, { v: this.o.v, target: this.o.target, offset, samples, context: this.context, lang: this.vote.lang, title: this.o.title?.() || "" });
+        r.segments = refineStarts(r.segments, samples, offset);
         this.vote.add(r);
         this.context = [...this.context, ...r.segments.map((s) => s.text)].slice(-6);
         this.o.onResult?.(r);
