@@ -70,3 +70,13 @@ test("combining two listens: where they overlap, the one that heard more words w
   const extra = [{ start: 33.1, end: 36, text: "Город приходит вечер" }, { start: 36, end: 41.5, text: "за окном уже третий день ноябрь" }, { start: 60.2, end: 61.8, text: "Верно" }];
   assert.deepEqual(fillGaps(main, extra).map((x) => x.text), ["Город приходит вечер", "за окном уже третий день ноябрь", "Верно"]);
 });
+
+test("pieces stay within about 4 s and cut at a comma or the longest breath", () => {
+  const w = (list) => list.map(([word, start, end]) => ({ word, start, end }));
+  // a sung line with no pause long enough on its own, 6.5 s
+  const out = splitSegment({ start: 0, end: 6.5, text: "x".repeat(70), words: w([
+    [" Сказочный", 0, 0.7], [" праздник", 0.75, 1.4], [" лета", 1.45, 2.0], [" был", 2.4, 2.7], [" прекрасен", 2.75, 3.6],
+    [" и", 3.65, 3.8], [" чист,", 3.85, 4.6], [" как", 4.9, 5.2], [" ты,", 5.25, 5.7], [" как", 5.95, 6.1], [" ты.", 6.15, 6.5]]) });
+  assert.deepEqual(out.map((p) => p.text), ["Сказочный праздник лета", "был прекрасен и чист,", "как ты, как ты."]);
+  assert.ok(out.every((p) => p.end - p.start <= 4));
+});

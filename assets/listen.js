@@ -144,8 +144,8 @@ export function quietCut(samples, rate = RATE, searchSec = 3) {
 // Results made from the sound by an older version are made again when the
 // button is pressed: 2 = long stretches cut into pieces (v1.17), 3 = misheard
 // words corrected from context, cleaner audio (v1.23), 4 = starts set from the
-// sound itself and the film's audio delay (v1.27).
-export const AUDIO_RESULT_VERSION = 4;
+// sound itself and the film's audio delay (v1.27), 5 = one short piece per subtitle (v1.28).
+export const AUDIO_RESULT_VERSION = 5;
 
 // ------------------------------------------------------------- spoken language
 // Without a language picked by the user, Whisper guesses it for every piece. A film

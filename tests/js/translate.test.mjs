@@ -116,9 +116,10 @@ test("auto-generated captions are cut again at the speaker's pauses (srv3 word t
   const lines = regroupWords(parseSrv3Words(xml));
   assert.deepEqual(lines.map((l) => [l.start, l.text]), [
     [0.399, "A"],
-    [33.16, "город приходит вечер За окном уже третий день ноябрь"], // two YouTube lines, one phrase
+    [33.16, "город приходит вечер"], // over 4 s: cut at the longest gap (a breath)
+    [35.46, "За окном уже третий день ноябрь"], // across two YouTube lines
     [41.6, "я зажигаю"], // after a 3.6 s pause
     [50, "我们今天去"],
   ]);
-  assert.ok(lines.every((l) => l.duration > 0 && l.duration <= 6.5));
+  assert.ok(lines.every((l) => l.duration > 0 && l.duration <= 4.5));
 });
