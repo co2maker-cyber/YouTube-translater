@@ -229,6 +229,10 @@ async function handleListen(request, env) {
     // The voice filter skips music and silence, which Whisper would otherwise fill
     // with made-up text, but it also throws away singing.
     vad_filter: vad,
+    // Without it, skip silences over 2 s inside the speech, where Whisper makes things up.
+    ...(vad ? {} : { hallucination_silence_threshold: 2 }),
+    // A whole file can wait a little longer for a more careful search (default 5).
+    beam_size: quality === "file" ? 8 : 5,
     condition_on_previous_text: false,
     ...(lang ? { language: base(lang) } : {}),
     ...(before.length ? { initial_prompt: before.join(" ").slice(-500) } : {}),
@@ -269,7 +273,7 @@ async function handleListen(request, env) {
     if (env.ANTHROPIC_API_KEY) {
       try {
         segments = await translateWithClaude(makeClient(env), segments, target, language,
-          { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: quality === "file" ? env.CLAUDE_EFFORT || "medium" : env.LISTEN_EFFORT || "low", before, maxCueLines: 2 });
+          { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: quality === "file" ? env.CLAUDE_EFFORT || "medium" : env.LISTEN_EFFORT || "low", before, maxCueLines: 2, fixSource: true });
         engine = "claude";
       } catch (e) {
         return json({ language, segments, engine: null, error: e.message, code: "translate" }, 200, headers);
