@@ -6,6 +6,7 @@
 // (browsers slow down drawing in background tabs).
 
 import { remuxToSeekable } from "./remux.js";
+import { shownText } from "./timing.js";
 
 export const supported = () =>
   typeof MediaRecorder !== "undefined" && !!HTMLCanvasElement.prototype.captureStream && typeof AudioContext !== "undefined";
@@ -74,14 +75,14 @@ export function drawCover(ctx, video, w, h, cover) {
 // Draws one subtitle like the on-screen overlay: original (yellow, smaller)
 // above the translation (white, bold), each on a dark rounded box. With a cover
 // band the subtitle sits in the middle of it.
-export function drawSubtitle(ctx, seg, w, h, { mode = "both", size = 24, cover = null } = {}) {
+export function drawSubtitle(ctx, seg, w, h, { mode = "both", size = 24, cover = null, oneLine = true } = {}) {
   if (!seg || mode === "off") return;
   const scale = h / 540; // size is set for a ~540 px tall player
   const trPx = Math.round(size * scale), orPx = Math.round(size * 0.72 * scale);
   const font = (px, bold) => `${bold ? "600 " : ""}${px}px system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif`;
   const blocks = [];
-  if ((mode === "both" || mode === "orig") && seg.text) blocks.push({ text: seg.text, px: orPx, bold: false, color: "#ffd54a" });
-  if ((mode === "both" || mode === "tr") && seg.translation) blocks.push({ text: seg.translation, px: trPx, bold: true, color: "#ffffff" });
+  if ((mode === "both" || mode === "orig") && seg.text) blocks.push({ text: shownText(seg.text, oneLine), px: orPx, bold: false, color: "#ffd54a" });
+  if ((mode === "both" || mode === "tr") && seg.translation) blocks.push({ text: shownText(seg.translation, oneLine), px: trPx, bold: true, color: "#ffffff" });
   if (!blocks.length) return;
 
   const maxW = w * 0.88;
