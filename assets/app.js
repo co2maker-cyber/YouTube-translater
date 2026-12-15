@@ -165,7 +165,7 @@ async function startLive() {
   // From now on the subtitles come from what is heard.
   showResult(result);
   const live = new listen.LiveListener({
-    relayBase: relay, v: videoId, target, source: sourceChoice(),
+    relayBase: relay, v: videoId, target, source: sourceChoice(), title: () => state.player?.getVideoData?.()?.title || "",
     videoTime: () => state.player.getCurrentTime(),
     isPlaying: () => state.player.getPlayerState?.() === 1,
     onStatus: (msg) => { $("listen-status").textContent = msg; },

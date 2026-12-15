@@ -118,8 +118,9 @@ export class LanguageVote {
 // dropped connection (the server sometimes fails one request and serves the next).
 export const LISTEN_RETRY = { tries: 3, waitMs: 15000, failWaitsMs: [3000, 10000, 25000] };
 // quality "file": a whole file is being done (not live), so the translation may take longer and be more careful.
-export async function listenChunk(relayBase, { v, target, offset, samples, context = [], lang = "", quality = "" }) {
-  const body = JSON.stringify({ v, target, offset, lang, context, quality, audio: bytesToBase64(encodeWav(cleanAudio(samples))) });
+// title: the video's or file's name, a hint for names and words (songs especially).
+export async function listenChunk(relayBase, { v, target, offset, samples, context = [], lang = "", quality = "", title = "" }) {
+  const body = JSON.stringify({ v, target, offset, lang, context, quality, title: String(title || "").slice(0, 200), audio: bytesToBase64(encodeWav(cleanAudio(samples))) });
   const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
   for (let attempt = 0, failed = 0; ; attempt++) {
     let r, data = null;
@@ -360,7 +361,13 @@ export async function fileAudioChunks(file) {
 // skipped (listed in `failed`) instead of stopping a two-hour film halfway.
 // opts.resume: an earlier, unfinished result for the same file: pieces it already
 // has are not sent again. onPartial(result) gets the result so far after each piece.
-export async function transcribeFile(relayBase, file, { v, target, resume = null, source = "" }, onProgress, onPartial) {
+// A file name as a title: without the extension, brackets of tags and dots/underscores.
+export function titleFromFileName(name) {
+  return String(name || "").replace(/\.[^.]+$/, "").replace(/\[[^\]]*\]/g, " ").replace(/[._]+/g, " ")
+    .replace(/\b(1080p|720p|2160p|4k|x26[45]|h26[45]|bluray|web-?dl|hdrip|aac|ac3|dts)\b/gi, " ").replace(/\s+/g, " ").trim();
+}
+
+export async function transcribeFile(relayBase, file, { v, target, resume = null, source = "", title = titleFromFileName(file.name) }, onProgress, onPartial) {
   const { duration, chunks } = await fileAudioChunks(file);
   const it = chunks[Symbol.asyncIterator] ? chunks[Symbol.asyncIterator]() : chunks[Symbol.iterator]();
   const expected = Math.max(1, Math.ceil((duration || 60) / 60));
@@ -395,7 +402,7 @@ export async function transcribeFile(relayBase, file, { v, target, resume = null
       // Earlier piece's last lines (if already done) keep names and tone consistent.
       const context = (results[i - 1]?.segments || []).slice(-6).map((s) => s.text);
       try {
-        const r = await listenChunk(relayBase, { v, target, offset: chunk.offset, samples: chunk.samples, context, lang: vote.lang, quality: "file" });
+        const r = await listenChunk(relayBase, { v, target, offset: chunk.offset, samples: chunk.samples, context, lang: vote.lang, quality: "file", title });
         vote.add(r);
         if (r.notice) notice = r.notice;
         if (r.engine && r.engine !== "none") engine = r.engine;
@@ -497,7 +504,7 @@ export class LiveListener {
     // One request at a time keeps the context (previous lines) in order.
     this.queue = this.queue.then(async () => {
       try {
-        const r = await listenChunk(this.o.relayBase, { v: this.o.v, target: this.o.target, offset, samples, context: this.context, lang: this.vote.lang });
+        const r = await listenChunk(this.o.relayBase, { v: this.o.v, target: this.o.target, offset, samples, context: this.context, lang: this.vote.lang, title: this.o.title?.() || "" });
         this.vote.add(r);
         this.context = [...this.context, ...r.segments.map((s) => s.text)].slice(-6);
         this.o.onResult?.(r);
