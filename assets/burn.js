@@ -75,7 +75,8 @@ export function drawCover(ctx, video, w, h, cover) {
 // Draws one subtitle like the on-screen overlay: original (yellow, smaller)
 // above the translation (white, bold), each on a dark rounded box. With a cover
 // band the subtitle sits in the middle of it.
-export function drawSubtitle(ctx, seg, w, h, { mode = "both", size = 24, cover = null, oneLine = true } = {}) {
+// capPos: the subtitle's bottom edge as a fraction of the height from the bottom (null = usual place).
+export function drawSubtitle(ctx, seg, w, h, { mode = "both", size = 24, cover = null, oneLine = true, capPos = null } = {}) {
   if (!seg || mode === "off") return;
   const scale = h / 540; // size is set for a ~540 px tall player
   const trPx = Math.round(size * scale), orPx = Math.round(size * 0.72 * scale);
@@ -93,9 +94,10 @@ export function drawSubtitle(ctx, seg, w, h, { mode = "both", size = 24, cover =
   });
   const gap = Math.round(4 * scale), padY = Math.round(2 * scale) + 2;
   const total = laid.reduce((n, b) => n + b.lines.length * b.lineH + padY * 2, 0) + gap * (laid.length - 1);
-  let y = cover && cover.style !== "off"
-    ? Math.round(h * (1 - cover.bottom - cover.height / 2) - total / 2)
-    : Math.round(h * 0.91) - total;
+  let y = capPos != null ? Math.round(h * (1 - capPos)) - total
+    : cover && cover.style !== "off"
+      ? Math.round(h * (1 - cover.bottom - cover.height / 2) - total / 2)
+      : Math.round(h * 0.91) - total;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   for (const b of laid) {
