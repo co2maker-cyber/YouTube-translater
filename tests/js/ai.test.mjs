@@ -331,3 +331,31 @@ test("speech cues: lines are joined only when close together (≤0.3 s apart, �
   assert.equal(asked[2].max_lines_per_cue, 1, "last try: one cue per line");
   assert.deepEqual(out.map((c) => [c.start, c.translation]), [[10, "동화 같던 여름날의 축제는\n아름답고 순수했지"], [15.2, "너처럼, 너처럼"]]);
 });
+
+test("listen: a song stretch is heard once without the voice filter, the title as its only hint, sung lines kept", async () => {
+  claudeCalls = []; claudeMode = "ok";
+  const runs = [];
+  const env = makeEnv({
+    AI: {
+      async run(model, input) {
+        runs.push(input);
+        return { transcription_info: { language: "ru" }, segments: [
+          // Sung over music: unsure and "no speech" high, which the speech rule drops.
+          { start: 1, end: 4, text: "Мы ждём перемен", no_speech_prob: 0.7, avg_logprob: -1.1 },
+          { start: 5, end: 8, text: "earlier line", no_speech_prob: 0.5, avg_logprob: -0.5 }, // echo of the hint
+          { start: 9, end: 11, text: "♪ ♪", no_speech_prob: 0.5, avg_logprob: -0.5 },
+          { start: 12, end: 14, text: "Субтитры сделал DimaTorzok", no_speech_prob: 0.2, avg_logprob: -0.3 },
+          { start: 15, end: 17, text: "шум", no_speech_prob: 0.95, avg_logprob: -1.6 },
+        ] };
+      },
+    },
+  });
+  const { data } = await listenCall(env, { target: "ko", offset: 100, audio: wavB64(20), quality: "song", lang: "ru", title: "Асса", context: ["earlier line"] });
+  assert.equal(runs.length, 1, "one pass");
+  assert.equal(runs[0].vad_filter, false);
+  assert.equal(runs[0].hallucination_silence_threshold, undefined, "music is not silence");
+  assert.equal(runs[0].initial_prompt, "Асса");
+  assert.equal(runs[0].beam_size, 8);
+  assert.deepEqual(data.segments.map((s) => s.start), [101]);
+  assert.equal(env.TRANSLATIONS.store.get(`audio:${new Date().toISOString().slice(0, 10)}`), "20", "counted once");
+});

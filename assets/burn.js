@@ -190,9 +190,13 @@ export function burnSubtitles(file, opts) {
     const canvas = document.createElement("canvas");
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high"; // a big film made smaller stays sharp
     const fps = 30;
-    const videoBits = Math.min(8_000_000, Math.max(2_000_000, Math.round(w * h * fps * 0.1)));
-    const estimate = video.duration * (videoBits + 160_000) / 8;
+    // Generous bitrate (about 12 Mbps at 1080p): recording is live and can't take a
+    // second pass, so it needs more bits than a film's own file for the same picture.
+    const videoBits = Math.min(20_000_000, Math.max(4_000_000, Math.round(w * h * fps * 0.2)));
+    const estimate = video.duration * (videoBits + 192_000) / 8;
     // In memory an MP4 is held twice for a moment (recorded, then made seekable).
     if (!opts.sink && estimate * (format[1] === "mp4" ? 2 : 1) > MEMORY_LIMIT) {
       URL.revokeObjectURL(url);
@@ -203,11 +207,15 @@ export function burnSubtitles(file, opts) {
     const actx = new AudioContext();
     const dest = actx.createMediaStreamDestination();
     try { actx.createMediaElementSource(video).connect(dest); } catch { /* no audio track */ }
-    const stream = new MediaStream([...canvas.captureStream(fps).getVideoTracks(), ...dest.stream.getAudioTracks()]);
+    // Where the browser tells us each new frame of the film, the canvas is drawn exactly
+    // once per film frame and recorded as it changes: no doubled or skipped frames
+    // (a 24 fps film recorded at a fixed 30 judders). Otherwise draw 30 times a second.
+    const perFrame = typeof video.requestVideoFrameCallback === "function";
+    const stream = new MediaStream([...canvas.captureStream(perFrame ? undefined : fps).getVideoTracks(), ...dest.stream.getAudioTracks()]);
     const recorder = new MediaRecorder(stream, {
       mimeType: format[0],
       videoBitsPerSecond: videoBits,
-      audioBitsPerSecond: 160_000,
+      audioBitsPerSecond: 192_000,
     });
     const scratch = opts.sink && format[1] === "mp4" ? await scratchFile(estimate) : null;
     const target = scratch ? scratch.writable : opts.sink;
@@ -230,13 +238,14 @@ export function burnSubtitles(file, opts) {
     const onVisibility = () => {
       if (cancelled || video.ended || recorder.state === "inactive") return;
       if (document.hidden) { pausedForHidden = true; video.pause(); recorder.pause(); opts.onHidden?.(true); }
-      else if (pausedForHidden) { pausedForHidden = false; recorder.resume(); video.play(); raf = requestAnimationFrame(loop); opts.onHidden?.(false); }
+      else if (pausedForHidden) { pausedForHidden = false; recorder.resume(); video.play(); loop(); opts.onHidden?.(false); }
     };
     let pausedForHidden = false;
     document.addEventListener("visibilitychange", onVisibility);
     cleanup = () => {
       document.removeEventListener("visibilitychange", onVisibility);
       cancelAnimationFrame(raf);
+      if (perFrame) video.cancelVideoFrameCallback?.(raf);
       video.pause();
       if (recorder.state !== "inactive") recorder.stop();
       actx.close().catch(() => {});
@@ -251,7 +260,7 @@ export function burnSubtitles(file, opts) {
     };
     const loop = () => {
       draw();
-      if (!video.ended && !cancelled && !pausedForHidden) raf = requestAnimationFrame(loop);
+      if (!video.ended && !cancelled && !pausedForHidden) raf = perFrame ? video.requestVideoFrameCallback(loop) : requestAnimationFrame(loop);
     };
 
     const done = new Promise((ok) => { recorder.onstop = ok; });
