@@ -171,13 +171,14 @@ export function fillGaps(main, extra) {
   for (const { items } of clusters) {
     const a = items.filter((x) => x.k === 0), b = items.filter((x) => x.k === 1);
     const pick = !a.length ? b : !b.length ? a : wordsIn(b) > wordsIn(a) * 1.2 ? b : a;
-    // A chain of overlaps can make one long cluster: the other list's lines that
-    // lie mostly (over half) outside what the winner covers are kept too, not lost with it.
-    // (A line starting inside one of the winner's is the same moment heard again.)
+    // A chain of overlaps can make one long cluster: the other list's lines are
+    // kept too unless the winner already has their words around that time (the
+    // same moment heard twice), so a line only one recognizer caught is not lost.
+    const tokens = (t) => String(t || "").toLowerCase().replace(/ё/g, "е").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     const rest = (pick === a ? b : a).filter((y) => {
-      if (pick.some((x) => y.start >= x.start - 0.2 && y.start < x.end - 0.2)) return false;
-      const covered = pick.reduce((n, x) => n + Math.max(0, Math.min(x.end, y.end) - Math.max(x.start, y.start)), 0);
-      return covered < 0.5 * (y.end - y.start);
+      const near = new Set(pick.filter((x) => x.start < y.end + 1 && y.start < x.end + 1).flatMap((x) => tokens(x.text)));
+      const own = tokens(y.text);
+      return own.length && own.filter((w) => near.has(w)).length < 0.5 * own.length;
     });
     out.push(...[...pick, ...rest].sort((p, q) => p.start - q.start).map(({ k, ...x }) => x));
   }
