@@ -18,15 +18,31 @@ export function base64ToBytes(b64) {
 }
 
 // Runs Nova-3 on a 16 kHz WAV (bytes). lang: "ru", "zh"… or "" to let it detect.
+// How Workers AI wants the audio handed over isn't documented; the ways tried
+// are listed in `tried` (for checking from outside), the first that hears words wins.
 export async function recognizeNova(ai, bytes, lang = "") {
-  let res = await ai.run(NOVA_MODEL, {
-    audio: { body: new Response(bytes).body, contentType: "audio/wav" },
-    ...(lang ? { language: lang } : { detect_language: true }),
-    punctuate: true,
-    smart_format: true,
-  });
-  if (res && typeof res.json === "function") res = await res.json();
-  return res;
+  const ways = [
+    ["stream", () => new Response(bytes).body],
+    ["bytes", () => bytes],
+    ["buffer", () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)],
+  ];
+  const tried = [];
+  let last = null;
+  for (const [name, body] of ways) {
+    for (const opts of [lang ? { language: lang } : { detect_language: true }, ...(lang ? [{ detect_language: true }] : [])]) {
+      try {
+        let res = await ai.run(NOVA_MODEL, { audio: { body: body(), contentType: "audio/wav" }, ...opts, punctuate: true, smart_format: true });
+        if (res && typeof res.json === "function") res = await res.json();
+        const n = res?.results?.channels?.[0]?.alternatives?.[0]?.words?.length || 0;
+        tried.push(`${name}/${opts.language || "detect"}:${n}`);
+        last = res;
+        if (n) return Object.assign(res, { tried });
+      } catch (e) {
+        tried.push(`${name}/${opts.language || "detect"}:${String(e?.message || e).slice(0, 80)}`);
+      }
+    }
+  }
+  return Object.assign(last || {}, { tried });
 }
 
 // Nova-3's answer → { language, segments: [{ start, end, text, words, confidence }] }.
