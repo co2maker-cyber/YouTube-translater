@@ -260,7 +260,7 @@ async function handleListen(request, env) {
       const nova = novaSegments(raw);
       const lines = nova.segments.filter((s) => !isMadeUp(s.text)).flatMap(splitSegment);
       // Why Nova-3 wasn't used, for checking from outside (no audio or text in it).
-      if (!lines.length) asrNote = `nova-3: no words (${Object.keys(raw || {}).join(",").slice(0, 100) || typeof raw})`;
+      if (!lines.length) asrNote = `nova-3: no words ${JSON.stringify(raw?.results ?? raw).slice(0, 400)}`;
       if (lines.length) {
         heard = lines;
         heardBy = "nova-3";
