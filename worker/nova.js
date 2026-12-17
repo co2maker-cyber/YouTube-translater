@@ -21,31 +21,29 @@ export function base64ToBytes(b64) {
 // How Workers AI wants the audio handed over isn't documented; the ways tried
 // are listed in `tried` (for checking from outside), the first that hears words wins.
 export async function recognizeNova(ai, bytes, lang = "") {
-  const pcm = bytes.subarray(44); // the samples without the WAV header
-  const stream = (b) => new Response(b).body;
+  // The language setting is tried in a few spellings: "multi" is Nova-3's many-language mode.
   const ways = [
-    ["wav", () => ({ body: stream(bytes), contentType: "audio/wav" }), {}],
-    ["x-wav", () => ({ body: stream(bytes), contentType: "audio/x-wav" }), {}],
-    ["blob", () => ({ body: new Blob([bytes], { type: "audio/wav" }).stream(), contentType: "audio/wav" }), {}],
-    ["l16", () => ({ body: stream(pcm), contentType: "audio/l16;rate=16000;channels=1" }), { encoding: "linear16", channels: 1 }],
-    ["raw16", () => ({ body: stream(pcm), contentType: "application/octet-stream" }), { encoding: "linear16", channels: 1 }],
-  ];
+    ["lang", lang ? { language: lang } : { detect_language: true }],
+    ["multi", { language: "multi" }],
+    ["region", lang === "zh" ? { language: "zh-CN" } : lang ? { language: `${lang}-${lang.toUpperCase()}` } : null],
+    ["en", { language: "en" }],
+  ].filter(([, o]) => o);
   const tried = [];
   let last = null;
-  for (const [name, audio, extra] of ways) {
-    const opts = lang ? { language: lang } : { detect_language: true };
+  for (const [name, opts] of ways) {
     try {
-      let res = await ai.run(NOVA_MODEL, { audio: audio(), ...extra, ...opts, punctuate: true, smart_format: true });
+      let res = await ai.run(NOVA_MODEL, { audio: { body: new Response(bytes).body, contentType: "audio/wav" }, ...opts, punctuate: true, smart_format: true });
       if (res && typeof res.json === "function") res = await res.json();
       const alt = res?.results?.channels?.[0]?.alternatives?.[0];
       const n = alt?.words?.length || 0;
-      tried.push(`${name}:${n}${n ? "" : `(${JSON.stringify(res?.metadata ?? res?.usage ?? "").slice(0, 120)})`}`);
+      tried.push(`${name}:${n}${n ? `(${String(alt.transcript || "").slice(0, 60)})` : `(${JSON.stringify(alt?.languages_hinted ?? null)}${JSON.stringify(res?.results?.channels?.[0]?.detected_language ?? "")})`}`);
       last = res;
-      if (n) return Object.assign(res, { tried });
+      if (n && name !== "en") return Object.assign(res, { tried });
     } catch (e) {
       tried.push(`${name}:${String(e?.message || e).slice(0, 80)}`);
     }
   }
+  if (last?.results?.channels?.[0]) last.results.channels[0].alternatives = []; // English guesses of other speech are not used
   return Object.assign(last || {}, { tried });
 }
 
