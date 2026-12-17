@@ -137,6 +137,60 @@ function voiceBand(x, rate) {
   return biquad(biquad(x, "hp", 300), "lp", 3000);
 }
 
+// ------------------------------------------------------------- songs
+// Over music Whisper often hears nothing at all where someone sings. Stretches of
+// a piece with no subtitle for at least `minGap` seconds but with steady sound in
+// the voice band are sent again on their own ("song"), at most `budget` seconds
+// a piece so a film doesn't cost much more. segments: absolute times; samples: the
+// piece's 16 kHz audio starting at offsetSec. Returns [{ from, to }] in seconds.
+export function songGaps(segments, samples, offsetSec = 0, { minGap = 6, maxLen = 28, budget = 30, rate = RATE } = {}) {
+  const dur = samples.length / rate;
+  const busy = segments
+    .map((s) => [s.start - offsetSec, s.start - offsetSec + (s.duration ?? (s.end - s.start))])
+    .filter(([a, b]) => b > 0 && a < dur)
+    .sort((x, y) => x[0] - y[0]);
+  const gaps = [];
+  let t = 0;
+  for (const [a, b] of busy) { if (a - t >= minGap) gaps.push([t, a]); t = Math.max(t, b); }
+  if (dur - t >= minGap) gaps.push([t, dur]);
+  if (!gaps.length) return [];
+  // Loudness in the voice band, 100 ms frames, against the piece's own loudest moments.
+  const band = voiceBand(cleanAudio(samples, rate), rate);
+  const hop = Math.round(rate / 10), db = [];
+  for (let i = 0; i + hop <= band.length; i += hop) {
+    let e = 0;
+    for (let j = i; j < i + hop; j++) e += band[j] * band[j];
+    db.push(10 * Math.log10(e / hop + 1e-10));
+  }
+  const top = [...db].sort((a, b) => b - a)[Math.floor(db.length * 0.05)] ?? -100;
+  const isLoud = (f) => db[f] > top - 20 && db[f] > -50;
+  // Inside each gap: runs of steady sound (dips under 1.5 s don't end a run), 3 s or longer.
+  const out = [];
+  for (const [a, b] of gaps) {
+    let runStart = -1, lastLoud = -1;
+    const close = () => {
+      if (runStart < 0) return;
+      const x0 = runStart / 10, x1 = (lastLoud + 1) / 10;
+      if (x1 - x0 >= 3) for (let x = x0; x < x1 - 0.5; x += maxLen) out.push({ from: Math.max(a, x - 0.3), to: Math.min(b, Math.min(x1, x + maxLen) + 0.3) });
+      runStart = -1;
+    };
+    for (let f = Math.ceil(a * 10); f < Math.min(db.length, Math.floor(b * 10)); f++) {
+      if (!isLoud(f)) { if (runStart >= 0 && f - lastLoud > 15) close(); continue; }
+      if (runStart < 0) runStart = f;
+      lastLoud = f;
+    }
+    close();
+  }
+  // Within the budget, the longest stretches first; then back in time order.
+  const picked = [];
+  let used = 0;
+  for (const g of [...out].sort((p, q) => (q.to - q.from) - (p.to - p.from))) {
+    if (used + (g.to - g.from) > budget) continue;
+    picked.push(g); used += g.to - g.from;
+  }
+  return picked.sort((p, q) => p.from - q.from).map((g) => ({ from: offsetSec + g.from, to: offsetSec + g.to }));
+}
+
 export function bytesToBase64(bytes) {
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -161,8 +215,9 @@ export function quietCut(samples, rate = RATE, searchSec = 3) {
 // button is pressed: 2 = long stretches cut into pieces (v1.17), 3 = misheard
 // words corrected from context, cleaner audio (v1.23), 4 = starts set from the
 // sound itself and the film's audio delay (v1.27), 5 = one short piece per subtitle (v1.28),
-// 6 = ends set from the sound, one sentence per subtitle within Korean length (v1.29).
-export const AUDIO_RESULT_VERSION = 6;
+// 6 = ends set from the sound, one sentence per subtitle within Korean length (v1.29),
+// 7 = stretches with sound but no subtitle (songs) listened to again (v1.33).
+export const AUDIO_RESULT_VERSION = 7;
 
 // ------------------------------------------------------------- spoken language
 // Without a language picked by the user, Whisper guesses it for every piece. A film
@@ -497,6 +552,22 @@ export async function transcribeFile(relayBase, file, { v, target, resume = null
         const r = await listenChunk(relayBase, { v, target, offset: chunk.offset, samples: chunk.samples, context, lang: vote.lang, quality: "file", title });
         r.segments = refineTimes(r.segments, chunk.samples, chunk.offset); // start and end each subtitle with the voice
         vote.add(r);
+        // Stretches with sound but no subtitle (singing under music, usually): listen to each again on its own.
+        for (const g of songGaps(r.segments, chunk.samples, chunk.offset)) {
+          const a = Math.round((g.from - chunk.offset) * RATE), b = Math.round((g.to - chunk.offset) * RATE);
+          const part = chunk.samples.subarray(a, b);
+          const before = r.segments.filter((s) => s.start < g.from).slice(-6).map((s) => s.text);
+          try {
+            const sung = await listenChunk(relayBase, { v, target, offset: g.from, samples: part, context: before, lang: vote.lang || vote.best, quality: "song", title });
+            const fit = refineTimes(sung.segments, part, g.from)
+              .filter((s) => s.start >= g.from - 0.1 && s.start < g.to && !r.segments.some((o) => s.start < o.start + o.duration && o.start < s.start + s.duration));
+            r.segments = [...r.segments, ...fit].sort((x, y) => x.start - y.start);
+          } catch (e) {
+            // A failed re-listen only loses what it might have added (out of today's
+            // allowance: the next piece stops the work, this one is kept).
+            if (e.code === "daily" || e.code === "no_ai") break;
+          }
+        }
         if (r.notice) notice = r.notice;
         if (r.engine && r.engine !== "none") engine = r.engine;
         results[i] = { at, segments: r.segments };

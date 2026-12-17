@@ -141,3 +141,24 @@ test("film audio delay from the MP4 edit list", async () => {
   assert.equal(editShift({ edts: { elst: { entries: [{ segment_duration: 5000, media_time: 1024 }] } } }, 48000, 1000), -1024 / 48000);
   assert.equal(editShift({}, 48000, 1000), 0);
 });
+
+test("songGaps: a long stretch with sound but no subtitle is listened to again; silence is not", async () => {
+  const { songGaps } = await import("../../assets/listen.js");
+  const n = 60 * RATE, x = new Float32Array(n);
+  const tone = (from, to, amp) => { for (let i = from * RATE; i < to * RATE; i++) x[i] = amp * Math.sin(2 * Math.PI * 800 * i / RATE); };
+  tone(0, 5, 0.5);    // talk, has a subtitle
+  tone(10, 25, 0.4);  // singing, no subtitle
+  tone(40, 42, 0.5);  // talk, has a subtitle
+  // 45-60: silence, no subtitle
+  const segs = [{ start: 100, duration: 5 }, { start: 140, duration: 2 }];
+  const gaps = songGaps(segs, x, 100);
+  assert.equal(gaps.length, 1);
+  // Just the singing, with a little room on each side.
+  assert.ok(Math.abs(gaps[0].from - 109.7) <= 0.15, `from ${gaps[0].from}`);
+  assert.ok(Math.abs(gaps[0].to - 125.3) <= 0.15, `to ${gaps[0].to}`);
+  assert.deepEqual(songGaps([{ start: 100, duration: 60 }], x, 100), [], "all covered");
+  // Budget: never more than 30 s of re-listening a piece.
+  const loud = new Float32Array(n).map((_, i) => 0.4 * Math.sin(2 * Math.PI * 800 * i / RATE));
+  const all = songGaps([], loud, 0);
+  assert.ok(all.reduce((t, g) => t + g.to - g.from, 0) <= 30);
+});

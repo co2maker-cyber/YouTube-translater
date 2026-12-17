@@ -127,6 +127,21 @@ export function isHeard(s) {
   return !(noSpeech > 0.8);
 }
 
+// Looser test for a stretch re-heard as a song (singing under music scores low
+// on Whisper's confidence and high on "no speech"). Still drops made-up credits,
+// real loops, lines that only repeat the hint (Whisper echoing its prompt over
+// music) and what Whisper is both sure is not speech and unsure of the words.
+export function isSung(s, hint = "") {
+  const text = String(s.text || "").trim();
+  if (!text || isMadeUp(text)) return false;
+  if (/^[\s♪♫.,!?…-]*$/.test(text)) return false;
+  if (hint && text.length >= 8 && hint.includes(text)) return false;
+  if (s.compression_ratio > 3.2) return false;
+  const noSpeech = s.no_speech_prob ?? 0;
+  if (Number.isFinite(s.avg_logprob)) return !(noSpeech > 0.85 && s.avg_logprob < -1.3) && s.avg_logprob > -2;
+  return !(noSpeech > 0.9);
+}
+
 // Combines two recognitions of the same piece: one with the voice filter (main),
 // one without (extra). Where they overlap, the one that heard more words wins
 // (the filter often catches only part of a sung line); where only one heard

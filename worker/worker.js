@@ -23,7 +23,7 @@
 import { getCaptions } from "../scripts/youtube.mjs";
 import { LANGUAGES } from "../assets/engine.js";
 import { ClaudeError, makeClient, translateWithClaude } from "./claude.js";
-import { fillGaps, isHeard, splitSegment, wordsIn } from "./segments.js";
+import { fillGaps, isHeard, isSung, splitSegment, wordsIn } from "./segments.js";
 import { MAX_CHUNK_SECONDS, MAX_LINES, RETRY, WHISPER_MODEL } from "./settings.js";
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -226,37 +226,47 @@ async function handleListen(request, env) {
   const before = (Array.isArray(context) ? context : []).slice(-6).map((t) => String(t).slice(0, 300));
   const shortTitle = String(title || "").replace(/\s+/g, " ").trim().slice(0, 120);
   const hint = [shortTitle, before.join(" ")].filter(Boolean).join(". ").slice(-500);
+  // quality "song": a stretch of a file where nothing was heard although there was
+  // sound (usually singing under music), sent again on its own.
+  const song = quality === "song";
   const recognize = (vad) => env.AI.run(WHISPER_MODEL, {
     audio,
     // The voice filter skips music and silence, which Whisper would otherwise fill
     // with made-up text, but it also throws away singing.
     vad_filter: vad,
-    // Without it, skip silences over 2 s inside the speech, where Whisper makes things up.
-    ...(vad ? {} : { hallucination_silence_threshold: 2 }),
+    // Without it, skip silences over 2 s inside the speech, where Whisper makes things up
+    // (not for a song: the music under it is not silence, and lines were lost there).
+    ...(vad || song ? {} : { hallucination_silence_threshold: 2 }),
     // A whole file can wait a little longer for a more careful search (default 5).
-    beam_size: quality === "file" ? 8 : 5,
+    beam_size: quality === "file" || song ? 8 : 5,
     condition_on_previous_text: false,
     ...(lang ? { language: base(lang) } : {}),
     // The title (names, a song's name) and the last lines heard steer the spelling.
-    ...(hint ? { initial_prompt: hint } : {}),
+    // A song gets the title only: over music Whisper tends to repeat its prompt.
+    ...((song ? shortTitle : hint) ? { initial_prompt: song ? shortTitle : hint } : {}),
   });
-  const keep = (res) => (res?.segments || [])
-    .filter(isHeard)
+  const keep = (res, test = isHeard) => (res?.segments || [])
+    .filter((s) => test(s))
     .flatMap(splitSegment) // long stretches of talk (songs especially) become subtitle-sized pieces
-    .filter(isHeard);
+    .filter((s) => test(s));
   let asr, heard;
   try {
-    asr = await recognize(true);
-    heard = keep(asr);
-    // The voice filter drops singing and quiet words. A whole file is listened to
-    // a second time without it and its gaps filled from that; live listening only
-    // when a piece came back nearly empty.
-    if (quality === "file" || (seconds >= 8 && wordsIn(heard) < seconds / 4)) {
-      if (kv) await kv.put(dayKey, String(Math.round(usedSec + 2 * seconds)), { expirationTtl: 2 * DAY });
-      const again = await recognize(false).catch(() => null);
-      if (again) {
-        heard = fillGaps(heard, keep(again));
-        if (!asr?.transcription_info?.language) asr = again;
+    if (song) {
+      asr = await recognize(false);
+      heard = keep(asr, (s) => isSung(s, hint));
+    } else {
+      asr = await recognize(true);
+      heard = keep(asr);
+      // The voice filter drops singing and quiet words. A whole file is listened to
+      // a second time without it and its gaps filled from that; live listening only
+      // when a piece came back nearly empty.
+      if (quality === "file" || (seconds >= 8 && wordsIn(heard) < seconds / 4)) {
+        if (kv) await kv.put(dayKey, String(Math.round(usedSec + 2 * seconds)), { expirationTtl: 2 * DAY });
+        const again = await recognize(false).catch(() => null);
+        if (again) {
+          heard = fillGaps(heard, keep(again));
+          if (!asr?.transcription_info?.language) asr = again;
+        }
       }
     }
   } catch (e) {
@@ -276,7 +286,7 @@ async function handleListen(request, env) {
     if (env.ANTHROPIC_API_KEY) {
       try {
         segments = await translateWithClaude(makeClient(env), segments, target, language,
-          { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: quality === "file" ? env.CLAUDE_EFFORT || "medium" : env.LISTEN_EFFORT || "low", before, maxCueLines: 3, maxGap: 0.3, maxSpan: 6, fixSource: true, title: shortTitle || null });
+          { model: env.CLAUDE_MODEL || "claude-opus-5-5", effort: quality === "file" || song ? env.CLAUDE_EFFORT || "medium" : env.LISTEN_EFFORT || "low", before, maxCueLines: 3, maxGap: 0.3, maxSpan: 6, fixSource: true, title: shortTitle || null });
         engine = "claude";
       } catch (e) {
         return json({ language, segments, engine: null, error: e.message, code: "translate" }, 200, headers);
