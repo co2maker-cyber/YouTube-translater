@@ -232,8 +232,9 @@ export function quietCut(samples, rate = RATE, searchSec = 3) {
 // 6 = ends set from the sound, one sentence per subtitle within Korean length (v1.29),
 // 7 = stretches with sound but no subtitle (songs) listened to again (v1.33),
 // 8 = whole files heard by Deepgram Nova-3 (v1.34), 9 = missed stretches re-heard 10 s at a time (v1.35),
-// 10 = Whisper hears every piece in ~10 s parts cut at pauses (v1.36).
-export const AUDIO_RESULT_VERSION = 10;
+// 10 = Whisper hears every piece in ~10 s parts cut at pauses (v1.36),
+// 11 = Nova-3 and Whisper together, Claude sees both wordings (v1.37).
+export const AUDIO_RESULT_VERSION = 11;
 
 // ------------------------------------------------------------- spoken language
 // Without a language picked by the user, Whisper guesses it for every piece. A film

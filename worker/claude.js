@@ -47,6 +47,7 @@ Lines from speech recognition (the request has "fix_source": true):
 - Songs: every sung line is translated, repeats and choruses included, each time it is sung. Don't shorten, merge away or drop lyric lines the way you would trim filler in talk; only the "cut filler / condense" advice above is for speech.
 - Songs: singing is misheard more than talk. Use the sound of what was written, the rhyme and the neighbouring lines to work out the sung words; a repeated chorus line should come out the same each time. Do not fill in lyrics from memory that the lines don't support.
 - These lines carry "start" and "end" (seconds). They are cut short on purpose, to follow the speech closely. Join neighbouring lines into one cue only when they are one sentence (or one sung line), the pause between them is at most 0.3 s, the whole cue lasts at most 6 s, and its translation fits in 2 lines of about 18 Korean characters. Otherwise keep them as separate cues, each translated so it stands on its own.
+- Some lines carry "heard_also": what a second, different speech recognizer wrote down for the same moment. Each recognizer drops or mishears different words; compare the two and keep what was really said (the words both agree on, and from either one what fits the sound, grammar and context better). Never add words neither of them has, beyond fixing an obvious mishearing.
 - Also give each cue a "source": the original-language words of that cue as they were really said, with the recognizer's mistakes fixed and normal punctuation. Fix only what is clearly wrong; do not rewrite, shorten or translate it.`;
 
 const SCHEMA = {
@@ -97,7 +98,7 @@ export async function translateWithClaude(client, segments, target, source, opts
 
   const r1 = (n) => Math.round(n * 10) / 10;
   const line = (i) => (fixSource
-    ? { id: i, text: segments[i].text, start: r1(segments[i].start), end: r1(segments[i].start + segments[i].duration) }
+    ? { id: i, text: segments[i].text, start: r1(segments[i].start), end: r1(segments[i].start + segments[i].duration), ...(segments[i].also ? { heard_also: segments[i].also } : {}) }
     : { id: i, text: segments[i].text });
   const range = (from, to) => { const out = []; for (let i = Math.max(0, from); i < Math.min(segments.length, to); i++) out.push(line(i)); return out; };
   const ask = (lines, a, b, limitLines) => callClaude(client, model, effort, fixSource ? SCHEMA_FIX : SCHEMA, {

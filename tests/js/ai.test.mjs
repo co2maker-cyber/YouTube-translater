@@ -363,7 +363,7 @@ test("listen: a song stretch is heard once without the voice filter, the title a
   assert.equal(env.TRANSLATIONS.store.get(`audio:${new Date().toISOString().slice(0, 10)}`), "12", "counted once");
 });
 
-test("listen: a whole file is heard by Nova-3 (words → subtitle lines); Whisper only when Nova-3 fails", async () => {
+test("listen: a whole file is heard by Nova-3 and Whisper together; gaps filled from each other, Claude sees both wordings", async () => {
   claudeCalls = []; claudeMode = "ok";
   const runs = [];
   const nova = { results: { channels: [{ detected_language: "ru", alternatives: [{ words: [
@@ -379,27 +379,34 @@ test("listen: a whole file is heard by Nova-3 (words → subtitle lines); Whispe
       async run(model, input) {
         runs.push({ model, input });
         if (model === "@cf/deepgram/nova-3") { if (novaFails) throw new Error("bad language"); return nova; }
-        return { transcription_info: { language: "ru" }, segments: [{ start: 2, end: 3, text: "из Whisper", no_speech_prob: 0.1 }] };
+        return { transcription_info: { language: "ru" }, segments: [
+          { start: 1.0, end: 1.9, text: "Привет, друк.", no_speech_prob: 0.1 }, // same moment, worded differently
+          { start: 6, end: 7, text: "только Whisper", no_speech_prob: 0.1 }, // Nova-3 missed this
+        ] };
       },
     },
   });
   const { data } = await listenCall(env, { target: "ko", offset: 60, audio: wavB64(10), quality: "file", lang: "ru" });
-  assert.equal(runs.length, 1, "Nova-3 only");
-  assert.equal(runs[0].model, "@cf/deepgram/nova-3");
-  assert.equal(runs[0].input.language, "ru");
-  assert.equal(runs[0].input.audio.contentType, "audio/wav");
-  assert.equal(data.asr, "nova-3");
-  assert.deepEqual(data.segments.map((s) => s.start), [61, 64]);
-  assert.equal(env.TRANSLATIONS.store.get(`audio:${new Date().toISOString().slice(0, 10)}`), "10", "counted once");
+  const nv = runs.filter((r) => r.model === "@cf/deepgram/nova-3");
+  assert.equal(nv.length, 1);
+  assert.equal(nv[0].input.language, "ru");
+  assert.equal(nv[0].input.audio.contentType, "audio/wav");
+  assert.ok(runs.some((r) => r.model === "@cf/openai/whisper-large-v3-turbo"));
+  assert.equal(data.asr, "nova-3+whisper");
+  assert.deepEqual(data.segments.map((s) => s.start), [61, 64, 66]);
+  const lines = JSON.parse(claudeCalls[0].messages[0].content).translate;
+  assert.equal(lines[0].heard_also, "Привет, друк.");
+  assert.equal(lines[1].heard_also, undefined);
+  assert.equal(env.TRANSLATIONS.store.get(`audio:${new Date().toISOString().slice(0, 10)}`), "30", "three listens");
 
   runs.length = 0; novaFails = true;
   const back = await listenCall(env, { target: "ko", offset: 0, audio: wavB64(10), quality: "file", lang: "ru" });
   assert.equal(back.data.asr, "whisper");
-  assert.ok(runs.some((r) => r.model === "@cf/openai/whisper-large-v3-turbo"));
 
-  // Live listening stays on Whisper.
+  // Live listening and Chinese stay on Whisper only.
   runs.length = 0; novaFails = false;
   await listenCall(env, { target: "ko", offset: 0, audio: wavB64(10), lang: "ru" });
+  await listenCall(env, { target: "ko", offset: 0, audio: wavB64(10), lang: "zh", quality: "file" });
   assert.ok(runs.every((r) => r.model !== "@cf/deepgram/nova-3"));
 });
 

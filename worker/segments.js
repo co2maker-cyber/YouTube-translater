@@ -175,3 +175,18 @@ export function fillGaps(main, extra) {
   }
   return out;
 }
+
+// Two recognitions of the same piece by different recognizers (a: the main one).
+// Where one heard nothing the other's lines are used; where both heard something
+// the one with clearly more words wins (missed words are the usual failure), and
+// each kept line carries the other's words for that moment as `also`, so the
+// wording can be checked against both. Pieces are { start, end, text }.
+export function mergeHearings(a, b) {
+  const kept = fillGaps(a.map((x) => ({ ...x, src: 0 })), b.map((x) => ({ ...x, src: 1 })));
+  const words = (list) => list.map((x) => String(x.text || "").trim()).filter(Boolean).join(" ");
+  return kept.map(({ src, ...x }) => {
+    const other = (src === 0 ? b : a).filter((y) => y.start < x.end - 0.1 && x.start < y.end - 0.1);
+    const also = words(other);
+    return also && also !== String(x.text || "").trim() ? { ...x, also } : x;
+  });
+}
