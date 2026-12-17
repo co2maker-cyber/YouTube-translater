@@ -143,7 +143,10 @@ function voiceBand(x, rate) {
 // the voice band are sent again on their own ("song"), at most `budget` seconds
 // a piece so a film doesn't cost much more. segments: absolute times; samples: the
 // piece's 16 kHz audio starting at offsetSec. Returns [{ from, to }] in seconds.
-export function songGaps(segments, samples, offsetSec = 0, { minGap = 6, maxLen = 28, budget = 30, rate = RATE } = {}) {
+// Whisper, given 30 s or more, sometimes writes down only the last second or two
+// of dense talk; given about 10 s it hears nearly all of it, so stretches are
+// re-heard in pieces of at most `maxLen` seconds, cut at the quietest moment.
+export function songGaps(segments, samples, offsetSec = 0, { minGap = 6, maxLen = 10, budget = 45, rate = RATE } = {}) {
   const dur = samples.length / rate;
   const busy = segments
     .map((s) => [s.start - offsetSec, s.start - offsetSec + (s.duration ?? (s.end - s.start))])
@@ -171,7 +174,18 @@ export function songGaps(segments, samples, offsetSec = 0, { minGap = 6, maxLen 
     const close = () => {
       if (runStart < 0) return;
       const x0 = runStart / 10, x1 = (lastLoud + 1) / 10;
-      if (x1 - x0 >= 3) for (let x = x0; x < x1 - 0.5; x += maxLen) out.push({ from: Math.max(a, x - 0.3), to: Math.min(b, Math.min(x1, x + maxLen) + 0.3) });
+      if (x1 - x0 < 3) { runStart = -1; return; }
+      for (let x = x0; x < x1 - 0.5;) {
+        let y = x1;
+        if (x1 - x > maxLen) {
+          // Cut at the quietest 100 ms in the last 3 s of the piece.
+          let best = x + maxLen, bestDb = Infinity;
+          for (let f = Math.round((x + maxLen - 3) * 10); f < Math.round((x + maxLen) * 10); f++) if (db[f] < bestDb) { bestDb = db[f]; best = f / 10; }
+          y = best;
+        }
+        out.push({ from: Math.max(a, x - 0.3), to: Math.min(b, y + 0.3) });
+        x = y;
+      }
       runStart = -1;
     };
     for (let f = Math.ceil(a * 10); f < Math.min(db.length, Math.floor(b * 10)); f++) {
@@ -217,8 +231,8 @@ export function quietCut(samples, rate = RATE, searchSec = 3) {
 // sound itself and the film's audio delay (v1.27), 5 = one short piece per subtitle (v1.28),
 // 6 = ends set from the sound, one sentence per subtitle within Korean length (v1.29),
 // 7 = stretches with sound but no subtitle (songs) listened to again (v1.33),
-// 8 = whole files heard by Deepgram Nova-3 (v1.34).
-export const AUDIO_RESULT_VERSION = 8;
+// 8 = whole files heard by Deepgram Nova-3 (v1.34), 9 = missed stretches re-heard 10 s at a time (v1.35).
+export const AUDIO_RESULT_VERSION = 9;
 
 // ------------------------------------------------------------- spoken language
 // Without a language picked by the user, Whisper guesses it for every piece. A film

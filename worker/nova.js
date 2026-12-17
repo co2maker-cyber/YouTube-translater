@@ -4,6 +4,8 @@
 // { start, end, text, words } segments Whisper gives, so the rest is unchanged.
 
 export const NOVA_MODEL = "@cf/deepgram/nova-3";
+// Languages Workers AI's Nova-3 refuses (checked 2026-12-17: "zh", "zh-CN"); Whisper hears these.
+export const NOVA_MISSING = new Set(["zh"]);
 
 // Words further apart than this (seconds) start a new segment.
 const SEGMENT_GAP = 1.0;

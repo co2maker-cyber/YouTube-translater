@@ -90,3 +90,14 @@ test("novaSegments: words become segments at pauses; Chinese is joined without s
   assert.deepEqual(r.segments.map((s) => [s.start, s.end, s.text]), [[0, 1, "你好朋友"], [3, 3.5, "再见"]]);
   assert.deepEqual(novaSegments({}).segments, []);
 });
+
+test("isMadeUp: Whisper loops and Chinese sign-offs are not what was said", async () => {
+  const { isMadeUp } = await import("../../worker/segments.js");
+  assert.ok(isMadeUp("请不吝点赞 转发 转发 转发 转发 转发 转发"));
+  assert.ok(isMadeUp("转发转发转发转发转发转发"));
+  assert.ok(!isMadeUp("Перемен! Перемен! Перемен! Перемен!"), "a sung word four times stays");
+  assert.ok(isMadeUp("да да да да да"));
+  assert.ok(!isMadeUp("凡此五者，将莫不闻，知之者胜，不知者不胜。"));
+  assert.ok(!isMadeUp("Мы ждём перемен, мы ждём перемен"));
+  assert.ok(!isMadeUp("哈哈，好啊"));
+});
