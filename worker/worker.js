@@ -23,7 +23,8 @@
 import { getCaptions } from "../scripts/youtube.mjs";
 import { LANGUAGES } from "../assets/engine.js";
 import { ClaudeError, makeClient, translateWithClaude } from "./claude.js";
-import { fillGaps, isHeard, isSung, splitSegment, wordsIn } from "./segments.js";
+import { fillGaps, isHeard, isMadeUp, isSung, splitSegment, wordsIn } from "./segments.js";
+import { base64ToBytes, novaSegments, recognizeNova } from "./nova.js";
 import { MAX_CHUNK_SECONDS, MAX_LINES, RETRY, WHISPER_MODEL } from "./settings.js";
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -249,8 +250,24 @@ async function handleListen(request, env) {
     .filter((s) => test(s))
     .flatMap(splitSegment) // long stretches of talk (songs especially) become subtitle-sized pieces
     .filter((s) => test(s));
-  let asr, heard;
-  try {
+  let asr, heard, heardBy = "whisper";
+  // A whole file is heard by Nova-3 (more accurate on film sound); Whisper only
+  // when Nova-3 fails or hears nothing, and for song stretches re-heard on their own
+  // (a second, different listener for what Nova-3 missed).
+  if (quality === "file" && env.FILE_ASR !== "whisper") {
+    try {
+      const nova = novaSegments(await recognizeNova(env.AI, base64ToBytes(audio), base(lang)));
+      const lines = nova.segments.filter((s) => !isMadeUp(s.text)).flatMap(splitSegment);
+      if (lines.length) {
+        heard = lines;
+        heardBy = "nova-3";
+        asr = { transcription_info: { language: nova.language || lang || null } };
+      }
+    } catch (e) {
+      console.log("nova-3 failed, using Whisper:", e?.message || e);
+    }
+  }
+  if (!heard) try {
     if (song) {
       asr = await recognize(false);
       heard = keep(asr, (s) => isSung(s, hint));
@@ -297,7 +314,7 @@ async function handleListen(request, env) {
   } else {
     for (const s of segments) s.translation = s.text;
   }
-  return json({ language, segments, engine }, 200, headers);
+  return json({ language, segments, engine, asr: heardBy }, 200, headers);
 }
 
 async function videoTitle(videoId) {
