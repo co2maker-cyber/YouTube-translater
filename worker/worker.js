@@ -198,7 +198,7 @@ async function handleListen(request, env) {
 
   let body;
   try { body = await request.json(); } catch { return json({ error: "요청을 해석하지 못했습니다." }, 400, headers); }
-  const { v = "", target = "", offset = 0, audio = "", context = [], lang = "", quality = "", title = "" } = body || {};
+  const { v = "", target = "", offset = 0, audio = "", context = [], lang = "", quality = "", title = "", debug = false } = body || {};
   if (v && !ID_RE.test(v)) return json({ error: "올바른 영상 ID가 아닙니다." }, 400, headers);
   if (!LANGUAGES[target]) return json({ error: "지원하지 않는 언어입니다." }, 400, headers);
   if (lang && !LANG_RE.test(lang)) return json({ error: "올바른 언어 코드가 아닙니다." }, 400, headers);
@@ -246,7 +246,10 @@ async function handleListen(request, env) {
     // A song gets the title only: over music Whisper tends to repeat its prompt.
     ...((song ? shortTitle : hint) ? { initial_prompt: song ? shortTitle : hint } : {}),
   });
-  const keep = (res, test = isHeard) => (res?.segments || [])
+  // debug: what Whisper heard before any filtering (for checking why lines are missing).
+  const rawHeard = [];
+  const note = (res, pass) => { if (debug) for (const s of res?.segments || []) rawHeard.push({ pass, start: s.start, end: s.end, text: s.text, no_speech_prob: s.no_speech_prob, avg_logprob: s.avg_logprob, compression_ratio: s.compression_ratio }); return res; };
+  const keep = (res, test = isHeard) => (note(res, res === asr ? "first" : "second")?.segments || [])
     .filter((s) => test(s))
     .flatMap(splitSegment) // long stretches of talk (songs especially) become subtitle-sized pieces
     .filter((s) => test(s));
@@ -260,7 +263,7 @@ async function handleListen(request, env) {
       const nova = novaSegments(raw);
       const lines = nova.segments.filter((s) => !isMadeUp(s.text)).flatMap(splitSegment);
       // Why Nova-3 wasn't used, for checking from outside (no audio or text in it).
-      asrNote = `nova-3 tried ${(raw?.tried || []).join(" ")}`;
+      if (!lines.length) asrNote = "nova-3: no words";
       if (lines.length) {
         heard = lines;
         heardBy = "nova-3";
@@ -318,7 +321,7 @@ async function handleListen(request, env) {
   } else {
     for (const s of segments) s.translation = s.text;
   }
-  return json({ language, segments, engine, asr: heardBy, ...(asrNote ? { asr_note: asrNote } : {}) }, 200, headers);
+  return json({ language, segments, engine, asr: heardBy, ...(asrNote ? { asr_note: asrNote } : {}), ...(debug ? { raw: rawHeard } : {}) }, 200, headers);
 }
 
 async function videoTitle(videoId) {
