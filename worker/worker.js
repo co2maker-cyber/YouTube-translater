@@ -25,6 +25,7 @@ import { LANGUAGES } from "../assets/engine.js";
 import { ClaudeError, makeClient, translateWithClaude } from "./claude.js";
 import { fillGaps, isHeard, isMadeUp, isSung, splitSegment, wordsIn } from "./segments.js";
 import { NOVA_MISSING, base64ToBytes, novaSegments, recognizeNova } from "./nova.js";
+import { bytesToBase64, splitWav } from "./wav.js";
 import { MAX_CHUNK_SECONDS, MAX_LINES, RETRY, WHISPER_MODEL } from "./settings.js";
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -230,8 +231,8 @@ async function handleListen(request, env) {
   // quality "song": a stretch of a file where nothing was heard although there was
   // sound (usually singing under music), sent again on its own.
   const song = quality === "song";
-  const recognize = (vad) => env.AI.run(WHISPER_MODEL, {
-    audio,
+  const whisper = (vad, piece) => env.AI.run(WHISPER_MODEL, {
+    audio: piece,
     // The voice filter skips music and silence, which Whisper would otherwise fill
     // with made-up text, but it also throws away singing.
     vad_filter: vad,
@@ -246,6 +247,21 @@ async function handleListen(request, env) {
     // A song gets the title only: over music Whisper tends to repeat its prompt.
     ...((song ? shortTitle : hint) ? { initial_prompt: song ? shortTitle : hint } : {}),
   });
+  // A whole file's piece (or a song stretch) is heard in parts of about 10 s, cut
+  // at pauses, all at once: Whisper given 30 s or more of dense talk sometimes
+  // writes down only the last second or two of it. Times are put back in place.
+  let parts = null;
+  const recognize = async (vad) => {
+    if (quality !== "file" && !song) return whisper(vad, audio);
+    parts ||= splitWav(base64ToBytes(audio)).map((p) => ({ start: p.start, audio: bytesToBase64(p.bytes) }));
+    if (parts.length === 1) return whisper(vad, audio);
+    const shift = (x, d) => ({ ...x, start: x.start + d, end: x.end + d });
+    const heardParts = await Promise.all(parts.map((p) => whisper(vad, p.audio)));
+    return {
+      transcription_info: heardParts.find((r) => r?.transcription_info?.language)?.transcription_info || heardParts[0]?.transcription_info,
+      segments: heardParts.flatMap((r, k) => (r?.segments || []).map((x) => ({ ...shift(x, parts[k].start), ...(x.words ? { words: x.words.map((w) => shift(w, parts[k].start)) } : {}) }))),
+    };
+  };
   // debug: what Whisper heard before any filtering (for checking why lines are missing).
   const rawHeard = [];
   const note = (res, pass) => { if (debug) for (const s of res?.segments || []) rawHeard.push({ pass, start: s.start, end: s.end, text: s.text, no_speech_prob: s.no_speech_prob, avg_logprob: s.avg_logprob, compression_ratio: s.compression_ratio }); return res; };

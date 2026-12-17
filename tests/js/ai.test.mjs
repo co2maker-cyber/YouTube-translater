@@ -255,6 +255,8 @@ test("listen: made-up credits are dropped; a whole file is heard again without t
     AI: {
       async run(model, input) {
         runs.push(input.vad_filter);
+        // The 60 s piece is heard in ~10 s parts; only the first part of each pass has these lines.
+        if (runs.filter((v) => v === input.vad_filter).length > 1) return { transcription_info: { language: "ru" }, segments: [] };
         if (input.vad_filter) return { transcription_info: { language: "ru" }, segments: [
           { start: 10, end: 12, text: "Редактор субтитров А.Семкин", no_speech_prob: 0.1 },
           { start: 40, end: 42, text: "Верно", no_speech_prob: 0.2 },
@@ -269,7 +271,7 @@ test("listen: made-up credits are dropped; a whole file is heard again without t
     FILE_ASR: "whisper", // files heard by Whisper (as when Nova-3 fails)
   });
   const { data } = await listenCall(env, { target: "ru", offset: 0, audio: wavB64(60), lang: "ru", quality: "file" });
-  assert.deepEqual(runs, [true, false], "heard twice");
+  assert.ok(runs.length >= 10 && runs.indexOf(false) === runs.length / 2 && runs.every((v, i) => v === (i < runs.length / 2)), "heard twice, in parts");
   // Lyrics from the second listen fill the gaps; what the first heard stays; made-up credits go.
   assert.deepEqual(data.segments.map((s) => s.text), ["Прощай навеки, последняя любовь", "Город уснул, и только мы с тобой", "Верно"]);
   assert.equal(env.TRANSLATIONS.store.get(`audio:${new Date().toISOString().slice(0, 10)}`), "120", "both listens count toward the daily minutes");
@@ -351,14 +353,14 @@ test("listen: a song stretch is heard once without the voice filter, the title a
       },
     },
   });
-  const { data } = await listenCall(env, { target: "ko", offset: 100, audio: wavB64(20), quality: "song", lang: "ru", title: "Асса", context: ["earlier line"] });
+  const { data } = await listenCall(env, { target: "ko", offset: 100, audio: wavB64(12), quality: "song", lang: "ru", title: "Асса", context: ["earlier line"] });
   assert.equal(runs.length, 1, "one pass");
   assert.equal(runs[0].vad_filter, false);
   assert.equal(runs[0].hallucination_silence_threshold, undefined, "music is not silence");
   assert.equal(runs[0].initial_prompt, "Асса");
   assert.equal(runs[0].beam_size, 8);
   assert.deepEqual(data.segments.map((s) => s.start), [101]);
-  assert.equal(env.TRANSLATIONS.store.get(`audio:${new Date().toISOString().slice(0, 10)}`), "20", "counted once");
+  assert.equal(env.TRANSLATIONS.store.get(`audio:${new Date().toISOString().slice(0, 10)}`), "12", "counted once");
 });
 
 test("listen: a whole file is heard by Nova-3 (words → subtitle lines); Whisper only when Nova-3 fails", async () => {
@@ -399,4 +401,31 @@ test("listen: a whole file is heard by Nova-3 (words → subtitle lines); Whispe
   runs.length = 0; novaFails = false;
   await listenCall(env, { target: "ko", offset: 0, audio: wavB64(10), lang: "ru" });
   assert.ok(runs.every((r) => r.model !== "@cf/deepgram/nova-3"));
+});
+
+test("listen: Whisper hears a whole file's piece in ~10 s parts cut at pauses; times are put back in place", async () => {
+  claudeCalls = []; claudeMode = "ok";
+  // 30 s: talk, with a pause at 9-9.5 s and 18-18.6 s.
+  const x = new Float32Array(30 * 16000).map((_, i) => 0.3 * Math.sin(i / 3));
+  for (const [a, b] of [[9, 9.5], [18, 18.6]]) x.fill(0, a * 16000, b * 16000);
+  const seen = [];
+  const env = makeEnv({
+    FILE_ASR: "whisper",
+    AI: {
+      async run(model, input) {
+        const sec = (atob(input.audio).length - 44) / 32000;
+        if (input.vad_filter) seen.push(+sec.toFixed(2));
+        return { transcription_info: { language: "ru" }, segments: input.vad_filter
+          ? [{ start: 1, end: 2, text: `часть ${seen.length}`, no_speech_prob: 0.1, words: [{ word: " часть", start: 1, end: 1.5 }, { word: ` ${seen.length}`, start: 1.5, end: 2 }] }] : [] };
+      },
+    },
+  });
+  const { data } = await listenCall(env, { target: "ru", offset: 100, audio: bytesToBase64(encodeWav(x)), quality: "file", lang: "ru" });
+  assert.equal(seen.length, 3);
+  const cut1 = seen[0], cut2 = seen[0] + seen[1];
+  assert.ok(cut1 >= 9 && cut1 <= 9.5 && cut2 >= 18 && cut2 <= 18.6, `cut inside the pauses: ${seen}`);
+  // Each part's line (1 s into it) lands 1 s after where that part starts in the file.
+  const want = [101, 101 + cut1, 101 + cut2];
+  assert.equal(data.segments.length, 3);
+  data.segments.forEach((s, k) => assert.ok(Math.abs(s.start - want[k]) < 0.05, `${s.start} vs ${want[k]}`));
 });
