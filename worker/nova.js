@@ -21,25 +21,29 @@ export function base64ToBytes(b64) {
 // How Workers AI wants the audio handed over isn't documented; the ways tried
 // are listed in `tried` (for checking from outside), the first that hears words wins.
 export async function recognizeNova(ai, bytes, lang = "") {
+  const pcm = bytes.subarray(44); // the samples without the WAV header
+  const stream = (b) => new Response(b).body;
   const ways = [
-    ["stream", () => new Response(bytes).body],
-    ["bytes", () => bytes],
-    ["buffer", () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)],
+    ["wav", () => ({ body: stream(bytes), contentType: "audio/wav" }), {}],
+    ["x-wav", () => ({ body: stream(bytes), contentType: "audio/x-wav" }), {}],
+    ["blob", () => ({ body: new Blob([bytes], { type: "audio/wav" }).stream(), contentType: "audio/wav" }), {}],
+    ["l16", () => ({ body: stream(pcm), contentType: "audio/l16;rate=16000;channels=1" }), { encoding: "linear16", channels: 1 }],
+    ["raw16", () => ({ body: stream(pcm), contentType: "application/octet-stream" }), { encoding: "linear16", channels: 1 }],
   ];
   const tried = [];
   let last = null;
-  for (const [name, body] of ways) {
-    for (const opts of [lang ? { language: lang } : { detect_language: true }, ...(lang ? [{ detect_language: true }] : [])]) {
-      try {
-        let res = await ai.run(NOVA_MODEL, { audio: { body: body(), contentType: "audio/wav" }, ...opts, punctuate: true, smart_format: true });
-        if (res && typeof res.json === "function") res = await res.json();
-        const n = res?.results?.channels?.[0]?.alternatives?.[0]?.words?.length || 0;
-        tried.push(`${name}/${opts.language || "detect"}:${n}`);
-        last = res;
-        if (n) return Object.assign(res, { tried });
-      } catch (e) {
-        tried.push(`${name}/${opts.language || "detect"}:${String(e?.message || e).slice(0, 80)}`);
-      }
+  for (const [name, audio, extra] of ways) {
+    const opts = lang ? { language: lang } : { detect_language: true };
+    try {
+      let res = await ai.run(NOVA_MODEL, { audio: audio(), ...extra, ...opts, punctuate: true, smart_format: true });
+      if (res && typeof res.json === "function") res = await res.json();
+      const alt = res?.results?.channels?.[0]?.alternatives?.[0];
+      const n = alt?.words?.length || 0;
+      tried.push(`${name}:${n}${n ? "" : `(${JSON.stringify(res?.metadata ?? res?.usage ?? "").slice(0, 120)})`}`);
+      last = res;
+      if (n) return Object.assign(res, { tried });
+    } catch (e) {
+      tried.push(`${name}:${String(e?.message || e).slice(0, 80)}`);
     }
   }
   return Object.assign(last || {}, { tried });
