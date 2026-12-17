@@ -104,8 +104,20 @@ test("isMadeUp: Whisper loops and Chinese sign-offs are not what was said", asyn
 
 test("fillGaps: in a chain of overlaps, the losing list's lines outside the winner are kept", async () => {
   const { fillGaps } = await import("../../worker/segments.js");
-  const a = [{ start: 0, end: 4, text: "a b c d" }, { start: 7, end: 10, text: "a2" }];
+  const a = [{ start: 0, end: 4, text: "a b c d" }, { start: 7, end: 10, text: "q r s" }];
   const b = [{ start: 3, end: 7, text: "x y z w v u" }, { start: 6.5, end: 11, text: "p q r s t" }];
-  // b wins (more words); a's line at 0-4 is mostly outside b and stays; a2 starts inside b's line: same moment.
+  // b wins (more words); a's line "a b c d" has words b doesn't and stays; "q r s" is b's line heard again.
   assert.deepEqual(fillGaps(a, b).map((x) => x.text), ["a b c d", "x y z w v u", "p q r s t"]);
+});
+
+test("fillGaps: a line only one recognizer caught survives inside the other's long cluster", async () => {
+  const { fillGaps } = await import("../../worker/segments.js");
+  const nova = [{ start: 13.5, end: 17, text: "В семь часов утра Карл Иванович разбудил меня, ударив над самой моей головой хлопушкой." }];
+  const whisper = [
+    { start: 7.6, end: 14.5, text: "в который мне минуло десять лет и в который я получил такие чудесные подарки, в семь часов утра" },
+    { start: 14.5, end: 16, text: "Карл Иваныч..." },
+  ];
+  const out = fillGaps(nova, whisper).map((x) => x.text);
+  assert.ok(out.some((t) => t.includes("разбудил")), out.join(" | "));
+  assert.ok(out.some((t) => t.includes("чудесные подарки")));
 });
