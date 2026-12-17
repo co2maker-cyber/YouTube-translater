@@ -164,3 +164,28 @@ test("songGaps: a long stretch with sound but no subtitle is listened to again; 
   const all = songGaps([], loud, 0);
   assert.ok(all.reduce((t, g) => t + g.to - g.from, 0) <= 45);
 });
+
+test("centre of a stereo mix: what both channels share stays, wide sound drops, nothing is lost or shifted", async () => {
+  const { CenterExtractor, centerOf } = await import("../../assets/listen.js");
+  const n = 3 * RATE;
+  const voice = Float32Array.from({ length: n }, (_, i) => 0.3 * Math.sin(2 * Math.PI * 440 * i / RATE));
+  // Mono (both the same): passes unchanged.
+  const same = centerOf(voice, voice);
+  assert.equal(same.length, n);
+  let d = 0; for (let i = 0; i < n; i++) d = Math.max(d, Math.abs(same[i] - voice[i]));
+  assert.ok(d < 1e-4, `unchanged: ${d}`);
+  // Different sounds left and right (wide music): mostly gone; the voice in the middle stays.
+  let seed = 1; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
+  const L = voice.map((v) => v + 0.3 * rnd()), R = voice.map((v) => v + 0.3 * rnd());
+  const out = centerOf(L, R);
+  const rms = (x) => Math.sqrt(x.reduce((a, v) => a + v * v, 0) / x.length);
+  const before = rms(L.map((v, i) => (v + R[i]) / 2 - voice[i])), after = rms(out.map((v, i) => v - voice[i]));
+  assert.ok(after < before * 0.6, `noise ${before.toFixed(3)} → ${after.toFixed(3)}`);
+  // Streaming in uneven pieces gives the same samples, the same count.
+  const c = new CenterExtractor(); const parts = [];
+  for (let i = 0; i < n; i += 777) parts.push(c.push(L.subarray(i, i + 777), R.subarray(i, i + 777)));
+  parts.push(c.end());
+  const got = parts.flatMap((p) => [...p]);
+  assert.equal(got.length, n);
+  assert.ok(got.every((v, i) => Math.abs(v - out[i]) < 1e-6));
+});
