@@ -23,7 +23,7 @@
 import { getCaptions } from "../scripts/youtube.mjs";
 import { LANGUAGES } from "../assets/engine.js";
 import { ClaudeError, makeClient, translateWithClaude } from "./claude.js";
-import { fillGaps, isHeard, isMadeUp, isSung, splitSegment, wordsIn } from "./segments.js";
+import { fillGaps, isHeard, isMadeUp, isSung, mergeHearings, splitSegment, wordsIn } from "./segments.js";
 import { NOVA_MISSING, base64ToBytes, novaSegments, recognizeNova } from "./nova.js";
 import { bytesToBase64, splitWav } from "./wav.js";
 import { MAX_CHUNK_SECONDS, MAX_LINES, RETRY, WHISPER_MODEL } from "./settings.js";
@@ -270,28 +270,30 @@ async function handleListen(request, env) {
     .flatMap(splitSegment) // long stretches of talk (songs especially) become subtitle-sized pieces
     .filter((s) => test(s));
   let asr, heard, heardBy = "whisper", asrNote = null;
-  // A whole file is heard by Nova-3 (more accurate on film sound); Whisper only
-  // when Nova-3 fails or hears nothing, and for song stretches re-heard on their own
-  // (a second, different listener for what Nova-3 missed).
-  // Workers AI's Nova-3 has no Chinese (asked for "zh" it answers "no such model/language").
-  if (quality === "file" && env.FILE_ASR !== "whisper" && !NOVA_MISSING.has(base(lang))) {
+  // A whole file is heard by Nova-3 and by Whisper (in ~10 s parts) at the same
+  // time: measured on speech under music, each drops different lines, so the two
+  // fill each other's gaps and Claude sees both wordings. Whisper alone when
+  // Nova-3 fails, hears nothing, or lacks the language.
+  let novaLang = null;
+  const useNova = quality === "file" && env.FILE_ASR !== "whisper" && !NOVA_MISSING.has(base(lang));
+  const novaHeard = !useNova ? Promise.resolve(null) : (async () => {
     try {
       const raw = await recognizeNova(env.AI, base64ToBytes(audio), base(lang));
       const nova = novaSegments(raw);
       const lines = nova.segments.filter((s) => !isMadeUp(s.text)).flatMap(splitSegment);
       // Why Nova-3 wasn't used, for checking from outside (no audio or text in it).
       if (!lines.length) asrNote = "nova-3: no words";
-      if (lines.length) {
-        heard = lines;
-        heardBy = "nova-3";
-        asr = { transcription_info: { language: nova.language || lang || null } };
-      }
+      novaLang = nova.language;
+      return lines.length ? lines : null;
     } catch (e) {
       asrNote = `nova-3: ${String(e?.message || e).slice(0, 200)}`;
       console.log("nova-3 failed, using Whisper:", asrNote);
+      return null;
     }
-  }
-  if (!heard) try {
+  })();
+  // Nova-3 counts as one more listen toward the daily minutes.
+  if (useNova && kv) await kv.put(dayKey, String(Math.round(usedSec + 3 * seconds)), { expirationTtl: 2 * DAY });
+  try {
     if (song) {
       asr = await recognize(false);
       heard = keep(asr, (s) => isSung(s, hint));
@@ -302,7 +304,7 @@ async function handleListen(request, env) {
       // a second time without it and its gaps filled from that; live listening only
       // when a piece came back nearly empty.
       if (quality === "file" || (seconds >= 8 && wordsIn(heard) < seconds / 4)) {
-        if (kv) await kv.put(dayKey, String(Math.round(usedSec + 2 * seconds)), { expirationTtl: 2 * DAY });
+        if (kv && !useNova) await kv.put(dayKey, String(Math.round(usedSec + 2 * seconds)), { expirationTtl: 2 * DAY });
         const again = await recognize(false).catch(() => null);
         if (again) {
           heard = fillGaps(heard, keep(again));
@@ -311,7 +313,14 @@ async function handleListen(request, env) {
       }
     }
   } catch (e) {
-    return json({ error: `음성 인식에 실패했습니다: ${e.message || e}`, code: "asr" }, 502, headers);
+    if (!(await novaHeard)) return json({ error: `음성 인식에 실패했습니다: ${e.message || e}`, code: "asr" }, 502, headers);
+    heard = [];
+  }
+  const novaLines = await novaHeard;
+  if (novaLines) {
+    heard = mergeHearings(novaLines, heard || []);
+    heardBy = "nova-3+whisper";
+    if (novaLang || lang) asr = { transcription_info: { language: novaLang || lang } };
   }
   const language = asr?.transcription_info?.language || lang || null;
   let segments = heard
@@ -319,6 +328,7 @@ async function handleListen(request, env) {
       start: Math.round((Number(offset) + s.start) * 100) / 100,
       duration: Math.max(0.3, Math.round((s.end - s.start) * 100) / 100),
       text: s.text,
+      ...(s.also ? { also: s.also } : {}), // a second recognizer's words for the same moment
       translation: "",
     }));
 
