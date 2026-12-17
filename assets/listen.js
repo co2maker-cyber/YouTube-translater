@@ -231,8 +231,9 @@ export function quietCut(samples, rate = RATE, searchSec = 3) {
 // sound itself and the film's audio delay (v1.27), 5 = one short piece per subtitle (v1.28),
 // 6 = ends set from the sound, one sentence per subtitle within Korean length (v1.29),
 // 7 = stretches with sound but no subtitle (songs) listened to again (v1.33),
-// 8 = whole files heard by Deepgram Nova-3 (v1.34), 9 = missed stretches re-heard 10 s at a time (v1.35).
-export const AUDIO_RESULT_VERSION = 9;
+// 8 = whole files heard by Deepgram Nova-3 (v1.34), 9 = missed stretches re-heard 10 s at a time (v1.35),
+// 10 = Whisper hears every piece in ~10 s parts cut at pauses (v1.36).
+export const AUDIO_RESULT_VERSION = 10;
 
 // ------------------------------------------------------------- spoken language
 // Without a language picked by the user, Whisper guesses it for every piece. A film
