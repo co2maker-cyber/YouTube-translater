@@ -102,8 +102,20 @@ const MADE_UP = [
   /subtitles? (by|made|created|edited)/i, /thanks? (you )?for watching/i, /please subscribe/i,
   /sous-titr/i, /untertitel/i, /napisy/i, /字幕(由|制作|製作|提供)/, /ご視聴ありがとうございました/,
   /시청해\s*주셔서\s*감사합니다/, /구독과\s*좋아요/, /MBC\s*뉴스/,
+  /请不吝/, /点赞/, /订阅/, /打赏/, /明镜与点点/, /字幕志愿者/, /感谢观看/,
 ];
-export const isMadeUp = (text) => MADE_UP.some((re) => re.test(String(text || "")));
+// The same word five times in a row (or, without spaces, the same few characters six times)
+// is a Whisper loop ("转发 转发 转发 转发"), not something said.
+export function isLoop(text) {
+  const t = String(text || "");
+  const words = t.split(/[\s,，、。.!?！？;；:：]+/).filter(Boolean);
+  for (let i = 0, run = 1; i < words.length; i++) {
+    run = i && words[i].toLowerCase() === words[i - 1].toLowerCase() ? run + 1 : 1;
+    if (run >= 5) return true;
+  }
+  return /(.{1,4}?)\1{5,}/u.test(t.replace(/[\s,，、。]/g, ""));
+}
+export const isMadeUp = (text) => MADE_UP.some((re) => re.test(String(text || ""))) || isLoop(text);
 
 // Rough amount of words heard (CJK: two characters ≈ one word).
 export function wordsIn(segments) {

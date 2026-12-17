@@ -152,13 +152,15 @@ test("songGaps: a long stretch with sound but no subtitle is listened to again; 
   // 45-60: silence, no subtitle
   const segs = [{ start: 100, duration: 5 }, { start: 140, duration: 2 }];
   const gaps = songGaps(segs, x, 100);
-  assert.equal(gaps.length, 1);
-  // Just the singing, with a little room on each side.
+  // Just the singing, with a little room on each side, in pieces of about 10 s at most.
+  assert.equal(gaps.length, 2);
   assert.ok(Math.abs(gaps[0].from - 109.7) <= 0.15, `from ${gaps[0].from}`);
-  assert.ok(Math.abs(gaps[0].to - 125.3) <= 0.15, `to ${gaps[0].to}`);
+  assert.ok(Math.abs(gaps.at(-1).to - 125.3) <= 0.15, `to ${gaps.at(-1).to}`);
+  assert.ok(gaps.every((g) => g.to - g.from <= 10.6));
+  assert.ok(gaps[1].from <= gaps[0].to, "pieces touch");
   assert.deepEqual(songGaps([{ start: 100, duration: 60 }], x, 100), [], "all covered");
-  // Budget: never more than 30 s of re-listening a piece.
+  // Budget: never more than 45 s of re-listening a piece.
   const loud = new Float32Array(n).map((_, i) => 0.4 * Math.sin(2 * Math.PI * 800 * i / RATE));
   const all = songGaps([], loud, 0);
-  assert.ok(all.reduce((t, g) => t + g.to - g.from, 0) <= 30);
+  assert.ok(all.reduce((t, g) => t + g.to - g.from, 0) <= 45);
 });

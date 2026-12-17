@@ -24,7 +24,7 @@ import { getCaptions } from "../scripts/youtube.mjs";
 import { LANGUAGES } from "../assets/engine.js";
 import { ClaudeError, makeClient, translateWithClaude } from "./claude.js";
 import { fillGaps, isHeard, isMadeUp, isSung, splitSegment, wordsIn } from "./segments.js";
-import { base64ToBytes, novaSegments, recognizeNova } from "./nova.js";
+import { NOVA_MISSING, base64ToBytes, novaSegments, recognizeNova } from "./nova.js";
 import { MAX_CHUNK_SECONDS, MAX_LINES, RETRY, WHISPER_MODEL } from "./settings.js";
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -257,7 +257,8 @@ async function handleListen(request, env) {
   // A whole file is heard by Nova-3 (more accurate on film sound); Whisper only
   // when Nova-3 fails or hears nothing, and for song stretches re-heard on their own
   // (a second, different listener for what Nova-3 missed).
-  if (quality === "file" && env.FILE_ASR !== "whisper") {
+  // Workers AI's Nova-3 has no Chinese (asked for "zh" it answers "no such model/language").
+  if (quality === "file" && env.FILE_ASR !== "whisper" && !NOVA_MISSING.has(base(lang))) {
     try {
       const raw = await recognizeNova(env.AI, base64ToBytes(audio), base(lang));
       const nova = novaSegments(raw);
