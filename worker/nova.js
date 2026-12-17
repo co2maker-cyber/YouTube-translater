@@ -18,33 +18,16 @@ export function base64ToBytes(b64) {
 }
 
 // Runs Nova-3 on a 16 kHz WAV (bytes). lang: "ru", "zh"… or "" to let it detect.
-// How Workers AI wants the audio handed over isn't documented; the ways tried
-// are listed in `tried` (for checking from outside), the first that hears words wins.
+// Workers AI takes the audio only as a stream (bytes or a buffer are refused).
 export async function recognizeNova(ai, bytes, lang = "") {
-  // The language setting is tried in a few spellings: "multi" is Nova-3's many-language mode.
-  const ways = [
-    ["lang", lang ? { language: lang } : { detect_language: true }],
-    ["multi", { language: "multi" }],
-    ["region", lang === "zh" ? { language: "zh-CN" } : lang ? { language: `${lang}-${lang.toUpperCase()}` } : null],
-    ["en", { language: "en" }],
-  ].filter(([, o]) => o);
-  const tried = [];
-  let last = null;
-  for (const [name, opts] of ways) {
-    try {
-      let res = await ai.run(NOVA_MODEL, { audio: { body: new Response(bytes).body, contentType: "audio/wav" }, ...opts, punctuate: true, smart_format: true });
-      if (res && typeof res.json === "function") res = await res.json();
-      const alt = res?.results?.channels?.[0]?.alternatives?.[0];
-      const n = alt?.words?.length || 0;
-      tried.push(`${name}:${n}${n ? `(${String(alt.transcript || "").slice(0, 60)})` : `(${JSON.stringify(alt?.languages_hinted ?? null)}${JSON.stringify(res?.results?.channels?.[0]?.detected_language ?? "")})`}`);
-      last = res;
-      if (n && name !== "en") return Object.assign(res, { tried });
-    } catch (e) {
-      tried.push(`${name}:${String(e?.message || e).slice(0, 80)}`);
-    }
-  }
-  if (last?.results?.channels?.[0]) last.results.channels[0].alternatives = []; // English guesses of other speech are not used
-  return Object.assign(last || {}, { tried });
+  let res = await ai.run(NOVA_MODEL, {
+    audio: { body: new Response(bytes).body, contentType: "audio/wav" },
+    ...(lang ? { language: lang } : { detect_language: true }),
+    punctuate: true,
+    smart_format: true,
+  });
+  if (res && typeof res.json === "function") res = await res.json();
+  return res;
 }
 
 // Nova-3's answer → { language, segments: [{ start, end, text, words, confidence }] }.
