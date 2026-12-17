@@ -111,6 +111,8 @@ function withDuration(b, duration, durationAt) {
   else dv.setUint32(at, Math.min(0xffffffff, Math.round(duration)));
   return out;
 }
+// A track header marked enabled and in the movie: some players (Windows) skip a track without these flags.
+const enabled = (tkhd, hdr) => { tkhd[hdr + 3] |= 0x03; return tkhd; };
 const timescaleOf = (b) => new DataView(b.bytes.buffer, b.bytes.byteOffset).getUint32(b.hdr + (b.bytes[b.hdr] === 1 ? 20 : 12));
 const MVHD = { v0: 16, v1: 24 }, TKHD = { v0: 20, v1: 28 }, MDHD = { v0: 16, v1: 24 };
 
@@ -188,10 +190,10 @@ export async function remuxToSeekable(file, out, onProgress) {
   const buildMoov = (offsets) => box("moov",
     withDuration(mvhd, movieDuration, MVHD),
     ...tracks.map((t, k) => box("trak",
-      withDuration(t.tkhd, (t.duration / t.scale) * movieScale, TKHD),
+      enabled(withDuration(t.tkhd, (t.duration / t.scale) * movieScale, TKHD), t.tkhd.hdr),
       box("mdia", withDuration(t.mdhd, t.duration, MDHD), t.hdlr.bytes,
         box("minf", ...t.media.map((b) => b.bytes), sampleTable(t.stsd, t.samples, t.chunks, offsets[k], t.isVideo))))));
-  const ftyp = box("ftyp", str("isom"), u32(0x200), str("isomiso2mp41"));
+  const ftyp = box("ftyp", str("isom"), u32(0x200), str("isomiso2avc1mp41"));
   const zero = tracks.map((t) => t.chunks.map(() => 0));
   const moovLen = buildMoov(zero).length; // offsets don't change its size (64-bit each)
   const total = tracks.reduce((n, t) => n + t.chunks.reduce((m, c) => m + c.bytes, 0), 0);

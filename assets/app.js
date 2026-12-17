@@ -283,10 +283,12 @@ async function startBurn() {
     },
   });
   try {
-    const { blob, ext, saved, size, fixed } = await burning.promise;
-    const fixNote = fixed === false && ext === "mp4" ? " (넘기기용 정리는 하지 못했습니다. 아래 '넘기기 되게 고치기'를 써 보세요.)" : "";
+    const { blob, ext, saved, size, fixed, mime } = await burning.promise;
+    const fixNote = (fixed === false && ext === "mp4" ? " (넘기기용 정리는 하지 못했습니다. 아래 '넘기기 되게 고치기'를 써 보세요.)" : "")
+      + (burn.playsEverywhere(mime) === false ? ` ⚠️ 이 브라우저는 ${burn.codecName(mime) || "다른"} 형식으로만 만들 수 있어서, 윈도우 기본 재생기·휴대폰·TV에서는 안 열릴 수 있습니다. 크롬 창에 끌어다 놓거나 VLC·팟플레이어로 여세요.` : "");
+    const kind = [ext.toUpperCase(), burn.codecName(mime)].filter(Boolean).join(" · ");
     if (saved) {
-      status(`다 만들어서 고른 곳에 저장했습니다 (${(size / 1048576).toFixed(1)}MB, ${ext.toUpperCase()}).${fixNote}`);
+      status(`다 만들어서 고른 곳에 저장했습니다 (${(size / 1048576).toFixed(1)}MB, ${kind}).${fixNote}`);
       notify("자막 입힌 영상을 다 만들었습니다", `${name} · ${(size / 1048576).toFixed(1)}MB`);
     } else {
       const a = $("burn-link");
@@ -294,7 +296,7 @@ async function startBurn() {
       a.href = URL.createObjectURL(blob);
       a.download = name.replace(/\.[^.]+$/, `.${ext}`);
       a.hidden = false;
-      status(`다 만들었습니다 (${(blob.size / 1048576).toFixed(1)}MB, ${ext.toUpperCase()}). '영상 저장'을 누르세요.${fixNote}`);
+      status(`다 만들었습니다 (${(blob.size / 1048576).toFixed(1)}MB, ${kind}). '영상 저장'을 누르세요.${fixNote}`);
       notify("자막 입힌 영상을 다 만들었습니다", "'영상 저장'을 누르세요.");
     }
   } catch (e) {

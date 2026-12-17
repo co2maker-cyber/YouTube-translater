@@ -63,3 +63,19 @@ test("burned subtitles go at the chosen height (bottom edge, from the bottom)", 
   assert.ok(usual > 600, `usual place near the bottom (${usual})`);
   assert.ok(half < 360 && half > 300, `half way up (${half})`);
 });
+
+test("recording prefers H.264 + AAC (plays in the Windows player) and names the codecs", async () => {
+  const { pickFormat, playsEverywhere, codecName } = await import("../../assets/burn.js");
+  // A browser with H.264 + AAC only at the baseline profile still gets it before VP9/Opus.
+  const only = new Set(["video/mp4;codecs=avc1.42e01e,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus"]);
+  assert.equal(pickFormat((t) => only.has(t))[0], "video/mp4;codecs=avc1.42e01e,mp4a.40.2");
+  assert.equal(pickFormat((t) => t === "video/webm")[1], "webm");
+  assert.equal(pickFormat(() => false), null);
+  assert.equal(playsEverywhere("video/mp4;codecs=avc1.640028,mp4a.40.2"), true);
+  assert.equal(playsEverywhere("video/mp4;codecs=vp9,opus"), false);
+  assert.equal(playsEverywhere("video/mp4;codecs=avc1,opus"), false);
+  assert.equal(playsEverywhere("video/webm;codecs=vp9,opus"), false);
+  assert.equal(playsEverywhere("video/mp4"), null);
+  assert.equal(codecName("video/mp4;codecs=avc1.640028,mp4a.40.2"), "H.264/AAC");
+  assert.equal(codecName("video/mp4;codecs=vp9,opus"), "VP9/Opus");
+});

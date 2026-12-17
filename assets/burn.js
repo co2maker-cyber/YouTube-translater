@@ -11,17 +11,39 @@ import { shownText } from "./timing.js";
 export const supported = () =>
   typeof MediaRecorder !== "undefined" && !!HTMLCanvasElement.prototype.captureStream && typeof AudioContext !== "undefined";
 
-// Best format this browser can record: MP4 where possible, otherwise WebM.
-export function pickFormat() {
-  const types = [
-    ["video/mp4;codecs=avc1.640028,mp4a.40.2", "mp4"],
-    ["video/mp4;codecs=avc1,mp4a", "mp4"],
-    ["video/mp4", "mp4"],
-    ["video/webm;codecs=vp9,opus", "webm"],
-    ["video/webm;codecs=vp8,opus", "webm"],
-    ["video/webm", "webm"],
-  ];
-  return types.find(([t]) => MediaRecorder.isTypeSupported(t)) || null;
+// Best format this browser can record. H.264 picture + AAC sound in MP4 comes
+// first, at a few profiles (high, main, baseline): it is the only kind every
+// player opens, the Windows one included. Other kinds (VP9, Opus, WebM) play in
+// browsers, VLC and PotPlayer, but often not in the Windows player, phones or TVs.
+export const FORMATS = [
+  ["video/mp4;codecs=avc1.640028,mp4a.40.2", "mp4"],
+  ["video/mp4;codecs=avc1.4d401f,mp4a.40.2", "mp4"],
+  ["video/mp4;codecs=avc1.42e01e,mp4a.40.2", "mp4"],
+  ["video/mp4;codecs=avc1,mp4a", "mp4"],
+  ["video/mp4", "mp4"],
+  ["video/webm;codecs=vp9,opus", "webm"],
+  ["video/webm;codecs=vp8,opus", "webm"],
+  ["video/webm", "webm"],
+];
+export function pickFormat(isSupported = (t) => MediaRecorder.isTypeSupported(t)) {
+  return FORMATS.find(([t]) => isSupported(t)) || null;
+}
+
+// Whether a recording's type (e.g. MediaRecorder.mimeType) is H.264 + AAC in MP4,
+// which plays everywhere. A bare "video/mp4" says nothing about the codecs: unknown.
+export function playsEverywhere(mime) {
+  const m = String(mime || "").toLowerCase();
+  if (!m.startsWith("video/mp4")) return false;
+  if (!m.includes("codecs")) return null;
+  return /avc1|avc3|h264/.test(m) && /mp4a|aac/.test(m);
+}
+
+// Short name of the codecs for the status line: "H.264/AAC", "VP9/Opus" …
+export function codecName(mime) {
+  const m = String(mime || "").toLowerCase();
+  const v = /avc|h264/.test(m) ? "H.264" : /vp9|vp09/.test(m) ? "VP9" : /vp8/.test(m) ? "VP8" : /av01|av1/.test(m) ? "AV1" : "";
+  const a = /mp4a|aac/.test(m) ? "AAC" : /opus/.test(m) ? "Opus" : "";
+  return [v, a].filter(Boolean).join("/");
 }
 
 // Segment showing at time t (seconds), segments sorted by start, each with `end`.
@@ -237,6 +259,7 @@ export function burnSubtitles(file, opts) {
     await new Promise((ok) => { video.onseeked = ok; if (video.readyState >= 2 && video.currentTime === 0) ok(); });
     draw();
     recorder.start(1000);
+    const recordedAs = recorder.mimeType || format[0]; // what the browser really chose
     await actx.resume();
     await video.play();
     loop();
@@ -266,7 +289,7 @@ export function burnSubtitles(file, opts) {
         await scratch.root.removeEntry(scratch.name).catch(() => {});
       }
       await opts.sink.close();
-      return { saved: true, size: written, ext: format[1], fixed };
+      return { saved: true, size: written, ext: format[1], fixed, mime: recordedAs };
     }
     let blob = new Blob(chunks, { type: format[0].split(";")[0] });
     let fixed = false;
@@ -278,7 +301,7 @@ export function burnSubtitles(file, opts) {
         fixed = true;
       } catch { /* keep the recording as it is */ }
     }
-    return { blob, ext: format[1], fixed };
+    return { blob, ext: format[1], fixed, mime: recordedAs };
   })();
   return {
     promise,
