@@ -80,3 +80,13 @@ test("pieces stay within about 4 s and cut at a comma or the longest breath", ()
   assert.deepEqual(out.map((p) => p.text), ["Сказочный праздник лета", "был прекрасен и чист,", "как ты, как ты."]);
   assert.ok(out.every((p) => p.end - p.start <= 4));
 });
+
+test("novaSegments: words become segments at pauses; Chinese is joined without spaces", async () => {
+  const { novaSegments } = await import("../../worker/nova.js");
+  const r = novaSegments({ results: { channels: [{ alternatives: [{ words: [
+    { word: "你好", start: 0, end: 0.5, confidence: 0.9 }, { word: "朋友", start: 0.6, end: 1, confidence: 0.9 },
+    { word: "再见", start: 3, end: 3.5, confidence: 0.9 },
+  ] }] }] } });
+  assert.deepEqual(r.segments.map((s) => [s.start, s.end, s.text]), [[0, 1, "你好朋友"], [3, 3.5, "再见"]]);
+  assert.deepEqual(novaSegments({}).segments, []);
+});
