@@ -171,7 +171,15 @@ export function fillGaps(main, extra) {
   for (const { items } of clusters) {
     const a = items.filter((x) => x.k === 0), b = items.filter((x) => x.k === 1);
     const pick = !a.length ? b : !b.length ? a : wordsIn(b) > wordsIn(a) * 1.2 ? b : a;
-    out.push(...pick.map(({ k, ...x }) => x));
+    // A chain of overlaps can make one long cluster: the other list's lines that
+    // lie mostly (over half) outside what the winner covers are kept too, not lost with it.
+    // (A line starting inside one of the winner's is the same moment heard again.)
+    const rest = (pick === a ? b : a).filter((y) => {
+      if (pick.some((x) => y.start >= x.start - 0.2 && y.start < x.end - 0.2)) return false;
+      const covered = pick.reduce((n, x) => n + Math.max(0, Math.min(x.end, y.end) - Math.max(x.start, y.start)), 0);
+      return covered < 0.5 * (y.end - y.start);
+    });
+    out.push(...[...pick, ...rest].sort((p, q) => p.start - q.start).map(({ k, ...x }) => x));
   }
   return out;
 }
