@@ -250,21 +250,25 @@ async function handleListen(request, env) {
     .filter((s) => test(s))
     .flatMap(splitSegment) // long stretches of talk (songs especially) become subtitle-sized pieces
     .filter((s) => test(s));
-  let asr, heard, heardBy = "whisper";
+  let asr, heard, heardBy = "whisper", asrNote = null;
   // A whole file is heard by Nova-3 (more accurate on film sound); Whisper only
   // when Nova-3 fails or hears nothing, and for song stretches re-heard on their own
   // (a second, different listener for what Nova-3 missed).
   if (quality === "file" && env.FILE_ASR !== "whisper") {
     try {
-      const nova = novaSegments(await recognizeNova(env.AI, base64ToBytes(audio), base(lang)));
+      const raw = await recognizeNova(env.AI, base64ToBytes(audio), base(lang));
+      const nova = novaSegments(raw);
       const lines = nova.segments.filter((s) => !isMadeUp(s.text)).flatMap(splitSegment);
+      // Why Nova-3 wasn't used, for checking from outside (no audio or text in it).
+      if (!lines.length) asrNote = `nova-3: no words (${Object.keys(raw || {}).join(",").slice(0, 100) || typeof raw})`;
       if (lines.length) {
         heard = lines;
         heardBy = "nova-3";
         asr = { transcription_info: { language: nova.language || lang || null } };
       }
     } catch (e) {
-      console.log("nova-3 failed, using Whisper:", e?.message || e);
+      asrNote = `nova-3: ${String(e?.message || e).slice(0, 200)}`;
+      console.log("nova-3 failed, using Whisper:", asrNote);
     }
   }
   if (!heard) try {
@@ -314,7 +318,7 @@ async function handleListen(request, env) {
   } else {
     for (const s of segments) s.translation = s.text;
   }
-  return json({ language, segments, engine, asr: heardBy }, 200, headers);
+  return json({ language, segments, engine, asr: heardBy, ...(asrNote ? { asr_note: asrNote } : {}) }, 200, headers);
 }
 
 async function videoTitle(videoId) {
