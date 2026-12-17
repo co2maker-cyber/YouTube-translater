@@ -101,3 +101,11 @@ test("isMadeUp: Whisper loops and Chinese sign-offs are not what was said", asyn
   assert.ok(!isMadeUp("Мы ждём перемен, мы ждём перемен"));
   assert.ok(!isMadeUp("哈哈，好啊"));
 });
+
+test("fillGaps: in a chain of overlaps, the losing list's lines outside the winner are kept", async () => {
+  const { fillGaps } = await import("../../worker/segments.js");
+  const a = [{ start: 0, end: 4, text: "a b c d" }, { start: 7, end: 10, text: "a2" }];
+  const b = [{ start: 3, end: 7, text: "x y z w v u" }, { start: 6.5, end: 11, text: "p q r s t" }];
+  // b wins (more words); a's line at 0-4 is mostly outside b and stays; a2 starts inside b's line: same moment.
+  assert.deepEqual(fillGaps(a, b).map((x) => x.text), ["a b c d", "x y z w v u", "p q r s t"]);
+});
