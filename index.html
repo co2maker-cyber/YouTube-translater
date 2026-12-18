@@ -25,7 +25,7 @@
   <div class="file-start">
     <span class="or">또는</span>
     <span class="file-start-title">🎞 영상 파일로 시작</span>
-    <input id="video-file" type="file" accept="video/*,audio/*" title="자막을 만들 영상 파일">
+    <input id="video-file" type="file" accept="video/*,audio/*,.mkv,.webm" title="자막을 만들 영상 파일">
     <button id="video-go" type="button">소리 인식해서 자막 만들기</button>
     <span class="hint">YouTube 링크 없이, 가진 영상 파일을 올리면 소리를 알아듣고 위에서 고른 언어로 번역한 자막을 띄웁니다. 자막을 입혀 저장할 수도 있습니다. 파일은 서버로 보내지 않고, 소리만 잘라서 음성 인식에 보냅니다.</span>
   </div>
@@ -39,7 +39,7 @@
     <details class="advanced">
       <summary>파일로 번역 (자막 파일, 또는 오디오·영상 파일의 소리 인식)</summary>
       <div class="row">
-        <input id="media" type="file" accept="audio/*,video/*">
+        <input id="media" type="file" accept="audio/*,video/*,.mkv,.webm">
         <button id="upload-media" type="button">소리 인식해서 번역</button>
       </div>
       <p class="hint">오디오·영상 파일(mp3, m4a, wav, mp4, webm)을 올리면 AI가 말소리를 알아듣고 번역해서, 위에 입력한 영상과 함께 재생합니다. 1시간 안쪽 파일을 권장합니다.</p>
@@ -125,7 +125,7 @@
       </div>
       <div class="burn-bar">
         <span class="burn-title">🎬 자막 입힌 영상 저장</span>
-        <input id="burn-file" type="file" accept="video/*" title="이 영상의 원본 파일">
+        <input id="burn-file" type="file" accept="video/*,.mkv,.webm" title="이 영상의 원본 파일">
         <button id="burn" type="button">자막 입혀서 만들기</button>
         <button id="burn-cancel" type="button" hidden>취소</button>
         <a id="burn-link" class="burn-link" hidden>⬇ 영상 저장</a>
