@@ -438,10 +438,6 @@ export async function openMp4Audio(file) {
   return null;
 }
 
-// How much of each channel goes into the mono mix. Films in 5.1/7.1 keep the
-// dialogue in the centre channel (Chrome gives the channels as L, R, C, LFE,
-// surrounds...): take it with a little of the front pair, and leave out the bass
-// and surround channels, where music and effects would bury the words.
 // ------------------------------------------------------------- centre of a stereo mix
 // Films put dialogue in the middle of a stereo mix (the same in both channels)
 // and spread music and effects to the sides. Bin by bin of the spectrum, only
@@ -541,6 +537,10 @@ export function centerOf(L, R) {
   return out;
 }
 
+// How much of each channel goes into the mono mix. Films in 5.1/7.1 keep the
+// dialogue in the centre channel (Chrome gives the channels as L, R, C, LFE,
+// surrounds...): take it with a little of the front pair, and leave out the bass
+// and surround channels, where music and effects would bury the words.
 export function mixWeights(channels) {
   if (channels >= 6) return Array.from({ length: channels }, (_, c) => (c === 2 ? 0.6 : c < 2 ? 0.2 : 0));
   return Array(channels).fill(1 / channels);
@@ -624,13 +624,212 @@ async function* mp4AudioChunks(file, { config, samples, shift = 0 }) {
   while (ready.length) yield ready.shift();
 }
 
+// ------------------------------------------------------------- Matroska / WebM
+// MKV (most downloaded films) and WebM are read like MP4: the file is walked a
+// few MB at a time to list where each audio frame is, then only those bytes are
+// decoded (WebCodecs). A whole film never has to fit in memory.
+const EBML_ID = { EBML: 0x1A45DFA3, Segment: 0x18538067, Info: 0x1549A966, TimecodeScale: 0x2AD7B1, Duration: 0x4489,
+  Tracks: 0x1654AE6B, TrackEntry: 0xAE, TrackNumber: 0xD7, TrackType: 0x83, CodecID: 0x86, CodecPrivate: 0x63A2,
+  DefaultDuration: 0x23E383, Audio: 0xE1, SamplingFrequency: 0xB5, Channels: 0x9F, FlagDefault: 0x88,
+  Cluster: 0x1F43B675, Timecode: 0xE7, SimpleBlock: 0xA3, BlockGroup: 0xA0, Block: 0xA1 };
+// Elements that sit directly in the Segment: one of these ends a Cluster of unknown size.
+const SEGMENT_CHILDREN = new Set([0x114D9B74, EBML_ID.Info, EBML_ID.Tracks, EBML_ID.Cluster, 0x1C53BB6B, 0x1941A469, 0x1043A770, 0x1254C367]);
+
+// Reads bytes of a File at any position through a window of a few MB.
+class FileWindow {
+  constructor(file) { this.file = file; this.start = 0; this.bytes = new Uint8Array(0); }
+  async at(pos, len) {
+    if (pos < this.start || pos + len > this.start + this.bytes.length) {
+      this.start = pos;
+      this.bytes = new Uint8Array(await this.file.slice(pos, pos + Math.max(len, PIECE)).arrayBuffer());
+    }
+    return this.bytes.subarray(pos - this.start, pos - this.start + len);
+  }
+}
+
+// EBML variable-length number at b[o]: { value, length, unknown } (unknown: all value bits set).
+export function readVint(b, o, keepMarker = false) {
+  const first = b[o];
+  if (!first) return null;
+  let len = 1;
+  while (!(first & (0x80 >> (len - 1)))) len++;
+  if (o + len > b.length) return null;
+  let value = keepMarker ? first : first & (0xff >> len), all = (first & (0xff >> len)) === (0xff >> len);
+  for (let i = 1; i < len; i++) { value = value * 256 + b[o + i]; if (b[o + i] !== 0xff) all = false; }
+  return { value, length: len, unknown: !keepMarker && all };
+}
+
+async function readElement(w, pos, end) {
+  if (pos + 2 > end) return null;
+  const h = await w.at(pos, Math.min(12, end - pos));
+  const id = readVint(h, 0, true);
+  if (!id || id.length > 4) return null;
+  const size = readVint(h, id.length);
+  if (!size) return null;
+  const data = pos + id.length + size.length;
+  return { id: id.value, data, end: size.unknown ? Infinity : data + size.value, unknown: size.unknown };
+}
+
+const uint = (b) => b.reduce((n, x) => n * 256 + x, 0);
+const float = (b) => (b.length === 4 ? new DataView(b.buffer, b.byteOffset, 4).getFloat32(0) : new DataView(b.buffer, b.byteOffset, 8).getFloat64(0));
+
+// Frames of one (Simple)Block: [{ offset, size }] in the file, after any lacing.
+// head: the block's first bytes (track number, time, flags, lacing sizes).
+export function blockFrames(head, blockStart, blockSize) {
+  const track = readVint(head, 0);
+  let o = track.length;
+  const time = (head[o] << 24 >> 16) | head[o + 1]; // signed 16-bit
+  const flags = head[o + 2];
+  o += 3;
+  const lacing = (flags >> 1) & 3;
+  if (!lacing) return { track: track.value, time, frames: [{ offset: blockStart + o, size: blockSize - o }] };
+  const count = head[o++] + 1, sizes = [];
+  if (lacing === 1) { // Xiph
+    for (let i = 0; i < count - 1; i++) { let n = 0, x; do { x = head[o++]; n += x; } while (x === 255); sizes.push(n); }
+  } else if (lacing === 3) { // EBML
+    const first = readVint(head, o); o += first.length; sizes.push(first.value);
+    for (let i = 1; i < count - 1; i++) {
+      const d = readVint(head, o); o += d.length;
+      sizes.push(sizes[i - 1] + d.value - (2 ** (7 * d.length - 1) - 1)); // signed difference
+    }
+  } else { // fixed
+    const each = (blockSize - o) / count;
+    for (let i = 0; i < count - 1; i++) sizes.push(each);
+  }
+  sizes.push(blockSize - o - sizes.reduce((a, b) => a + b, 0));
+  const frames = [];
+  let at = blockStart + o;
+  for (const size of sizes) { frames.push({ offset: at, size }); at += size; }
+  return { track: track.value, time, frames };
+}
+
+function mkvCodec(id, priv) {
+  if (/^A_AAC/.test(id)) {
+    const config = { codec: "mp4a.40.2" };
+    if (priv?.length) { config.description = priv; config.codec = `mp4a.40.${priv[0] >> 3 || 2}`; }
+    return config;
+  }
+  if (id === "A_OPUS") return { codec: "opus", ...(priv?.length ? { description: priv } : {}) };
+  if (id === "A_VORBIS") return { codec: "vorbis", description: priv };
+  if (id === "A_FLAC") return { codec: "flac", description: priv };
+  if (id === "A_MPEG/L3" || id === "A_MPEG/L2") return { codec: "mp3" };
+  if (id === "A_AC3") return { codec: "ac-3" };
+  if (id === "A_EAC3") return { codec: "ec-3" };
+  return null;
+}
+
+// { config, samples, duration, shift } like openMp4Audio, or null (not MKV/WebM).
+// Throws a readable error for an MKV whose sound this browser can't decode.
+export async function openMkvAudio(file) {
+  if (typeof AudioDecoder === "undefined") return null;
+  const w = new FileWindow(file);
+  const magic = await w.at(0, 4);
+  if (uint(magic) !== EBML_ID.EBML) return null;
+  const ebml = await readElement(w, 0, file.size);
+  const seg = ebml && await readElement(w, ebml.end, file.size);
+  if (!seg || seg.id !== EBML_ID.Segment) return null;
+  const segEnd = Math.min(seg.end, file.size);
+  let scale = 1e6, durationTicks = 0, track = null, tried = [];
+  const samples = [];
+  for (let pos = seg.data; pos < segEnd;) {
+    const el = await readElement(w, pos, segEnd);
+    if (!el) break;
+    if (el.id === EBML_ID.Info) {
+      for (let p = el.data; p < el.end;) {
+        const c = await readElement(w, p, el.end); if (!c) break;
+        const b = await w.at(c.data, c.end - c.data);
+        if (c.id === EBML_ID.TimecodeScale) scale = uint(b);
+        if (c.id === EBML_ID.Duration) durationTicks = float(b);
+        p = c.end;
+      }
+    } else if (el.id === EBML_ID.Tracks) {
+      const audio = [];
+      for (let p = el.data; p < el.end;) {
+        const t = await readElement(w, p, el.end); if (!t) break;
+        if (t.id === EBML_ID.TrackEntry) {
+          const info = { def: 1 };
+          for (let q = t.data; q < t.end;) {
+            const c = await readElement(w, q, t.end); if (!c) break;
+            const b = await w.at(c.data, c.end - c.data);
+            if (c.id === EBML_ID.TrackNumber) info.number = uint(b);
+            if (c.id === EBML_ID.TrackType) info.type = uint(b);
+            if (c.id === EBML_ID.CodecID) info.codecId = String.fromCharCode(...b).replace(/\0+$/, "");
+            if (c.id === EBML_ID.CodecPrivate) info.priv = b.slice();
+            if (c.id === EBML_ID.DefaultDuration) info.frameNs = uint(b);
+            if (c.id === EBML_ID.FlagDefault) info.def = uint(b);
+            if (c.id === EBML_ID.Audio) {
+              for (let r = c.data; r < c.end;) {
+                const a = await readElement(w, r, c.end); if (!a) break;
+                const ab = await w.at(a.data, a.end - a.data);
+                if (a.id === EBML_ID.SamplingFrequency) info.rate = float(ab);
+                if (a.id === EBML_ID.Channels) info.channels = uint(ab);
+                r = a.end;
+              }
+            }
+            q = c.end;
+          }
+          if (info.type === 2) audio.push(info);
+        }
+        p = t.end;
+      }
+      // The default audio track first, then the others in order; the first this browser decodes is used.
+      for (const t of audio.sort((a, b) => b.def - a.def)) {
+        const config = mkvCodec(t.codecId, t.priv);
+        tried.push(t.codecId);
+        if (!config) continue;
+        Object.assign(config, { sampleRate: Math.round(t.rate || 48000), numberOfChannels: t.channels || 2 });
+        let ok = false;
+        try { ok = (await AudioDecoder.isConfigSupported(config)).supported; } catch { ok = false; }
+        if (ok) { track = { ...t, config }; break; }
+      }
+      if (!track) {
+        throw new Error(`이 MKV 파일의 소리 형식(${tried.join(", ") || "알 수 없음"})은 브라우저가 풀지 못합니다. 소리를 AAC로 바꾼 MP4나 MKV로 변환해서 올려 주세요.`);
+      }
+    } else if (el.id === EBML_ID.Cluster) {
+      if (!track) return null;
+      let clusterTime = 0, p = el.data;
+      const end = Math.min(el.end, segEnd);
+      while (p < end) {
+        const c = await readElement(w, p, segEnd);
+        if (!c) { p = end; break; }
+        // A cluster of unknown size (files recorded live) ends where the next one starts.
+        if (el.unknown && SEGMENT_CHILDREN.has(c.id)) break;
+        if (c.id === EBML_ID.Timecode) clusterTime = uint(await w.at(c.data, c.end - c.data));
+        let block = c.id === EBML_ID.SimpleBlock ? c : null;
+        if (c.id === EBML_ID.BlockGroup) {
+          for (let q = c.data; q < c.end;) { const g = await readElement(w, q, c.end); if (!g) break; if (g.id === EBML_ID.Block) block = g; q = g.end; }
+        }
+        if (block) {
+          const head = await w.at(block.data, Math.min(block.end - block.data, 4096));
+          if (readVint(head, 0)?.value === track.number) {
+            const { time, frames } = blockFrames(head, block.data, block.end - block.data);
+            const step = (track.frameNs || 0) / scale;
+            frames.forEach((f, k) => samples.push({ offset: f.offset, size: f.size, cts: clusterTime + time + k * step, duration: step, timescale: 1e9 / scale }));
+          }
+        }
+        p = Math.min(c.end, segEnd);
+      }
+      pos = el.unknown ? p : end;
+      continue;
+    }
+    if (!Number.isFinite(el.end)) break;
+    pos = el.end;
+  }
+  if (!track || !samples.length) return null;
+  const duration = durationTicks ? durationTicks * scale / 1e9 : (samples.at(-1).cts / samples.at(-1).timescale);
+  return { config: track.config, samples, duration, shift: 0 };
+}
+
 // { duration (seconds or null), chunks: async iterable of {offset, samples} }
 export async function fileAudioChunks(file) {
   const mp4 = await openMp4Audio(file).catch(() => null);
   if (mp4) return { duration: mp4.duration || (await mediaDuration(file)), chunks: mp4AudioChunks(file, mp4) };
+  // MKV / WebM: read a piece at a time the same way (its sound decoded by WebCodecs).
+  const mkv = await openMkvAudio(file);
+  if (mkv) return { duration: mkv.duration || (await mediaDuration(file)), chunks: mp4AudioChunks(file, mkv) };
   const duration = await mediaDuration(file);
   if (duration && duration > ONE_SHOT_MAX_MIN * 60) {
-    throw new Error(`이 형식의 파일은 한 번에 통째로 풀어야 해서, ${ONE_SHOT_MAX_MIN}분이 넘으면 브라우저 메모리가 모자랍니다. 긴 영상은 MP4(또는 M4A) 파일로 올리거나 ${ONE_SHOT_MAX_MIN}분 이하로 나눠 주세요.`);
+    throw new Error(`이 형식의 파일은 한 번에 통째로 풀어야 해서, ${ONE_SHOT_MAX_MIN}분이 넘으면 브라우저 메모리가 모자랍니다. 긴 영상은 MP4·MKV(또는 M4A) 파일로 올리거나 ${ONE_SHOT_MAX_MIN}분 이하로 나눠 주세요.`);
   }
   const samples = await decodeFile(file);
   return { duration: samples.length / RATE, chunks: splitChunks(samples) };

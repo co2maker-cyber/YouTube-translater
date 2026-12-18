@@ -12,7 +12,7 @@ import { LANGUAGES } from "../assets/engine.js";
 export const BATCH = 60;
 const CONTEXT_BEFORE = 6;
 const CONTEXT_AFTER = 4;
-const CONCURRENCY = 4;
+const CONCURRENCY = 6; // batches translated at once (a long video takes rounds of these)
 
 export const SYSTEM_PROMPT = `You are a professional film subtitler. You turn a video's caption lines into finished subtitles in the target language that read like the subtitles of a released movie, not like machine translation.
 

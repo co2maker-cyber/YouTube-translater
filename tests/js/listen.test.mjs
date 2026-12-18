@@ -189,3 +189,38 @@ test("centre of a stereo mix: what both channels share stays, wide sound drops, 
   assert.equal(got.length, n);
   assert.ok(got.every((v, i) => Math.abs(v - out[i]) < 1e-6));
 });
+
+test("MKV: laced blocks are split into their frames (Xiph, EBML, fixed)", async () => {
+  const { blockFrames } = await import("../../assets/listen.js");
+  // track 1, time +5, flags: Xiph lacing (0x02), 3 frames of 300, 10 and the rest.
+  const xiph = Uint8Array.from([0x81, 0, 5, 0x02, 2, 255, 45, 10]);
+  assert.deepEqual(blockFrames(xiph, 1000, 8 + 400), { track: 1, time: 5, frames: [{ offset: 1008, size: 300 }, { offset: 1308, size: 10 }, { offset: 1318, size: 90 }] });
+  // EBML lacing (0x06): first size 100 (vint 0x40 0x64), then a difference of -20 (0xBF - 63 = 0? use 2-byte: 0x5F 0xEB = 8171 - 8191 = -20).
+  const ebml = Uint8Array.from([0x82, 0xff, 0xfe, 0x06, 2, 0x40, 0x64, 0x5f, 0xeb]);
+  const e = blockFrames(ebml, 0, 9 + 250);
+  assert.equal(e.track, 2); assert.equal(e.time, -2);
+  assert.deepEqual(e.frames.map((f) => f.size), [100, 80, 70]);
+  // Fixed lacing (0x04): 4 equal frames.
+  const fixed = Uint8Array.from([0x81, 0, 0, 0x04, 3]);
+  assert.deepEqual(blockFrames(fixed, 0, 5 + 400).frames.map((f) => f.size), [100, 100, 100, 100]);
+  // No lacing: one frame after the 4-byte header.
+  assert.deepEqual(blockFrames(Uint8Array.from([0x81, 0, 0, 0x80]), 50, 104).frames, [{ offset: 54, size: 100 }]);
+});
+
+test("MKV: the audio frames of a real file are found a piece at a time (no whole-file decode)", async () => {
+  const { openMkvAudio } = await import("../../assets/listen.js");
+  const { readFileSync } = await import("node:fs");
+  const bytes = readFileSync(new URL("../fixtures/tone.mkv", import.meta.url));
+  globalThis.AudioDecoder = { isConfigSupported: async (c) => ({ supported: c.codec === "opus" }) };
+  try {
+    const mkv = await openMkvAudio(new File([bytes], "tone.mkv"));
+    assert.equal(mkv.config.codec, "opus");
+    assert.equal(mkv.config.sampleRate, 48000);
+    assert.ok(Math.abs(mkv.duration - 2) < 0.1, `duration ${mkv.duration}`);
+    // Opus frames of 20 ms: about 100 in 2 s, in time order, each inside the file.
+    assert.ok(mkv.samples.length >= 95 && mkv.samples.length <= 105, `${mkv.samples.length} frames`);
+    assert.ok(mkv.samples.every((s, i) => s.offset + s.size <= bytes.length && (!i || s.cts >= mkv.samples[i - 1].cts)));
+    // Not an MKV: left to the other readers.
+    assert.equal(await openMkvAudio(new File([new Uint8Array(64)], "x.bin")), null);
+  } finally { delete globalThis.AudioDecoder; }
+});
